@@ -1,14 +1,16 @@
 /**
  * @fileoverview Shared helpers — Token Action HUD SR4
  *
- * Dice pools live here so the HUD button and the roll it triggers are always
- * computed by the same code.
+ * All system data and actions go through the versioned system API
+ * (`game.system.api`, see the system's docs/api.md). Dice pools live here so
+ * the HUD button and the roll it triggers are always computed the same way.
  */
-
-import { ACTION_CATEGORIES } from './constants.js';
 
 export const loc = (key) => game.i18n.localize(key);
 export const fmt = (key, data) => game.i18n.format(key, data);
+
+/** The system API; checked at startup by system-api-check.js. */
+export const api = () => game.system.api;
 
 /**
  * Localized noun for a count, using the plural category of the current language
@@ -20,59 +22,67 @@ export function plural(base, count) {
   return loc(game.i18n.has(key) ? key : `${base}.other`);
 }
 
+/** Attribute value; 0 for skills without (or with an unknown) linked attribute. */
+export function attributeValue(actor, key) {
+  if (!api().import.vocabulary.attributes.includes(key)) return 0;
+  return api().actors.attribute(actor, key);
+}
+
 // ---------------------------------------------------------------------------
 // Dice pools
 // ---------------------------------------------------------------------------
 
-export function doubleEdgePool(actor) {
-  return actor.getAttribute('EDGE') * 2;
+/** A pool with a single attribute part, in the shape of the system pools. */
+function attributePool(actor, key) {
+  const value = attributeValue(actor, key);
+  return { total: value, parts: [{ key, label: `sr4.stats.${key}`, value }] };
 }
 
-/** Soak inputs and the resulting pool per soak mode. */
-export function soakPools(actor) {
-  const body = actor.getAttribute('BODY');
-  const will = actor.getAttribute('WILLPOWER');
-  const ballistic = actor.system.armor?.ballistic ?? 0;
-  const impact    = actor.system.armor?.impact    ?? 0;
+export function doubleEdgePool(actor) {
+  return attributeValue(actor, 'EDGE') * 2;
+}
 
-  return {
-    body, will, ballistic, impact,
-    pools: {
-      'willpower':      will,
-      'body':           body,
-      'body-impact':    body + impact,
-      'body-ballistic': body + ballistic,
-    },
-  };
+/** Soak pool per HUD soak mode; body modes come from the system, incl. soak bonuses. */
+export function soakPool(actor, mode) {
+  switch (mode) {
+    case 'willpower':      return attributePool(actor, 'WILLPOWER');
+    case 'body':           return api().rolls.pools.soak(actor);
+    case 'body-impact':    return api().rolls.pools.soak(actor, { armor: 'impact' });
+    case 'body-ballistic': return api().rolls.pools.soak(actor, { armor: 'ballistic' });
+    default:               return null;
+  }
 }
 
 /** Two-attribute test pool, e.g. Composure = Willpower + Charisma. */
 export function attributeTestPool(actor, { attr1, attr2 }) {
-  const v1 = actor.getAttribute(attr1);
-  const v2 = actor.getAttribute(attr2);
+  const v1 = attributeValue(actor, attr1);
+  const v2 = attributeValue(actor, attr2);
   return { v1, v2, total: v1 + v2 };
 }
 
-/** Autonomous drone test: Pilot + Autosoft rating. */
-export function autosoftPool(actor, autosoft) {
-  const pilot  = actor.system.pilot ?? 0;
-  const rating = autosoft.system.rating ?? 0;
-  return { pilot, rating, total: pilot + rating };
+/** Pool parts whose label is an item name, shown as it is instead of localized. */
+const NAMED_PARTS = new Set(['autosoft', 'command']);
+
+/** "label value + label value = total" for a tooltip. */
+export function poolBreakdown(pool) {
+  const parts = pool.parts.map(({ key, label, value }) =>
+    `${NAMED_PARTS.has(key) ? label : loc(label)} ${value}`
+  );
+  return parts.length > 1 ? `${parts.join(' + ')} = ${pool.total}` : `${pool.total} ${loc('sr4.skills.dice')}`;
 }
 
 // ---------------------------------------------------------------------------
 // System lookups
 // ---------------------------------------------------------------------------
 
-/** The combatant for this token or actor in the active combat, if any. */
-export function findActiveCombatant(actor, token) {
-  return game.combat?.combatants.find(
-    c => (token && c.tokenId === token.id) || c.actor?.id === actor.id
-  );
+/**
+ * The actor's combatant in the active combat, found exactly like the system's
+ * realm switch (first match by actor uuid), so the highlighted realm is the one
+ * a click changes. Unlinked tokens have their own uuid and stay apart.
+ */
+export function findActiveCombatant(actor) {
+  return game.combat?.combatants.find(c => c.actor?.uuid === actor.uuid);
 }
 
-/** Action-item category tags, preferring the system API over the static fallback list. */
-export function actionCategories() {
-  const api = Object.values(game.sr4?.ActionCategory ?? {});
-  return api.length ? api : ACTION_CATEGORIES;
-}
+/** Action-item categories that roll as matrix actions. */
+export const actionCategories = () => api().rolls.ACTION_CATEGORIES;

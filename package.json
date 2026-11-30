@@ -7,10 +7,20 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "sync-readme": "node scripts/sync-readme.js"
+    "sync-readme": "node scripts/sync-readme.js",
+    "test:mutation": "stryker run",
+    "coverage:gate": "node scripts/coverage-gate.mjs"
   },
   "devDependencies": {
-    "@vitest/coverage-v8": "^4.1.8",
-    "vitest": "^4.1.8"
+    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/vitest-runner": "^10.1.1",
+    "@vitest/coverage-v8": "^4.1.12",
+    "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "@stryker-mutator/core": {
+      "minimatch": "^11.0.5",
+      "qs": "^6.17.1"
+    }
   }
 }

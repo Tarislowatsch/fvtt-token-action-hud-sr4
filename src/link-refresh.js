@@ -5,12 +5,7 @@
  * Vehicles stay included: a vehicle's drone pools depend on its linked rigger.
  */
 
-// Fields shown in the HUD besides the owner link itself.
-const DISPLAYED_FIELDS = ['bound', 'services', 'tasks'];
-
-function linkField(actor) {
-  return game.sr4?.linkedActors?.OWNER_LINK_FIELDS?.[actor.type];
-}
+import { api } from './utils.js';
 
 function refresh() {
   game.tokenActionHud?.update();
@@ -18,15 +13,11 @@ function refresh() {
 
 export function registerLinkRefresh() {
   Hooks.on('updateActor', (actor, changes) => {
-    const field = linkField(actor);
-    if (!field) return;
-    const system = changes?.system ?? {};
-    if (field in system || DISPLAYED_FIELDS.some(f => f in system)) refresh();
+    if (api().linkedActors.isLinkChange(actor, changes)) refresh();
   });
 
   const onCreateOrDelete = (actor) => {
-    const field = linkField(actor);
-    if (field && actor.system?.[field]) refresh();
+    if (api().actors.status(actor).linkedToOwner) refresh();
   };
   Hooks.on('createActor', onCreateOrDelete);
   Hooks.on('deleteActor', onCreateOrDelete);

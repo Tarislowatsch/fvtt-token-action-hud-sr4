@@ -2,6 +2,7 @@
   "sr4": {
     "hud": {
       "activeSkills": "Active Skills",
+      "apiUnsupported": "Token Action HUD SR4 needs the Shadowrun 4e system API {required} or newer within the same major version (found: {found}). The HUD stays off.",
       "actions": {
         "tab": "Actions",
         "categories": {
@@ -28,6 +29,7 @@
         "tab": "Condition Monitor",
         "physical": "Physical Monitor",
         "stun": "Stun Monitor",
+        "matrix": "Matrix Monitor",
         "reset": "Reset",
         "deal": "Deal Damage",
         "dealAmount": "Damage amount"

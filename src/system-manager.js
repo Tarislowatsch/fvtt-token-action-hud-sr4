@@ -7,12 +7,12 @@ import {
   ACTIVE_SKILL_CATEGORIES,
   KNOWLEDGE_SKILL_CATEGORIES,
   SPELL_CATEGORIES,
-  ACTION_CATEGORIES,
 } from './constants.js';
 import { createActionHandler } from './action-handler.js';
 import { createRollHandler }   from './roll-handler.js';
 import { registerLinkRefresh } from './link-refresh.js';
-import { loc }                 from './utils.js';
+import { loc, fmt, actionCategories } from './utils.js';
+import { checkSystemApi, REQUIRED_API } from './system-api-check.js';
 
 // ---------------------------------------------------------------------------
 // Helpers for registerDefaults
@@ -73,13 +73,13 @@ function createSystemManager(coreModule) {
         {
           ...layoutGroup('active-skills', 'active-skills', 'sr4.hud.activeSkills'),
           groups: ACTIVE_SKILL_CATEGORIES.map(cat =>
-            layoutGroup(`active-skills_skills-${cat}`, `skills-${cat}`, `sr4.hud.skills.${cat}`)
+            layoutGroup(`active-skills_skills-${cat.toLowerCase()}`, `skills-${cat.toLowerCase()}`, `sr4.hud.skills.${cat.toLowerCase()}`)
           ),
         },
         {
           ...layoutGroup('knowledge-skills', 'knowledge-skills', 'sr4.hud.knowledgeSkills'),
           groups: KNOWLEDGE_SKILL_CATEGORIES.map(cat =>
-            layoutGroup(`knowledge-skills_knowledge-${cat}`, `knowledge-${cat}`, `sr4.hud.skills.${cat}`)
+            layoutGroup(`knowledge-skills_knowledge-${cat.toLowerCase()}`, `knowledge-${cat.toLowerCase()}`, `sr4.hud.skills.${cat.toLowerCase()}`)
           ),
         },
         {
@@ -118,7 +118,7 @@ function createSystemManager(coreModule) {
           ...layoutGroup('actions', 'actions', 'sr4.hud.actions.tab'),
           groups: [
             layoutGroup('actions_actions-list', 'actions-list', 'sr4.hud.actions.tab'),
-            ...ACTION_CATEGORIES.map(cat =>
+            ...actionCategories().map(cat =>
               layoutGroup(`actions_actions-category-${cat.toLowerCase()}`, `actions-category-${cat.toLowerCase()}`, `sr4.hud.actions.categories.${cat.toLowerCase()}`)
             ),
           ],
@@ -149,7 +149,22 @@ function createSystemManager(coreModule) {
 // Bootstrap
 // ---------------------------------------------------------------------------
 
+let apiCheck = { ok: false, found: '' };
+
+Hooks.once('init', () => {
+  apiCheck = checkSystemApi(game);
+});
+
+Hooks.once('ready', () => {
+  if (apiCheck.ok || !game.user?.isGM) return;
+  ui.notifications.error(
+    fmt('sr4.hud.apiUnsupported', { required: REQUIRED_API, found: apiCheck.found || '–' }),
+    { permanent: true }
+  );
+});
+
 Hooks.once('tokenActionHudCoreApiReady', async (coreModule) => {
+  if (!apiCheck.ok) return;
   const module = game.modules.get(MODULE_ID);
 
   module.api = { SystemManager: createSystemManager(coreModule) };

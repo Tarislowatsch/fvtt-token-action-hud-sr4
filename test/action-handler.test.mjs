@@ -1,5 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
+import { useFakeSystemApi } from './helpers/fake-system-api.mjs';
+import { hudApiStubs } from './helpers/hud-api.mjs';
 import { createActionHandler } from '../src/action-handler.js';
+
+const api = useFakeSystemApi(() => hudApiStubs());
 
 // Returns a fresh handler instance with its own addActions spy per test.
 function makeHandler() {
@@ -57,7 +61,7 @@ describe('skills', () => {
       ...overrides,        // spread id/name/etc. first
       system: {            // define system after so ...overrides.system can't clobber it
         type:           'active',
-        category:       'combat',
+        category:       'COMBAT',
         rating:         3,
         attribute:      'AGILITY',
         label:          null,
@@ -110,6 +114,18 @@ describe('skills', () => {
 
   it('places skills into their correct category group', async () => {
     const items = [
+      makeSkill({ id: 's1', system: { category: 'COMBAT',   rating: 2 } }),
+      makeSkill({ id: 's2', system: { category: 'PHYSICAL', rating: 2 } }),
+    ];
+    const actor = makeActor({ items, attrs: { AGILITY: 4 } });
+    const handler = await build(actor);
+
+    expect(actionsFor(handler, 'skills-combat'  )?.[0].id).toBe('s1');
+    expect(actionsFor(handler, 'skills-physical')?.[0].id).toBe('s2');
+  });
+
+  it('still groups lowercase categories of older system versions', async () => {
+    const items = [
       makeSkill({ id: 's1', system: { category: 'combat',   rating: 2 } }),
       makeSkill({ id: 's2', system: { category: 'physical', rating: 2 } }),
     ];
@@ -118,6 +134,13 @@ describe('skills', () => {
 
     expect(actionsFor(handler, 'skills-combat'  )?.[0].id).toBe('s1');
     expect(actionsFor(handler, 'skills-physical')?.[0].id).toBe('s2');
+  });
+
+  it('puts a skill without a category into misc', async () => {
+    const actor = makeActor({ items: [makeSkill({ system: { category: undefined } })], attrs: { AGILITY: 4 } });
+    const handler = await build(actor);
+
+    expect(actionsFor(handler, 'skills-misc')?.[0].id).toBe('s1');
   });
 });
 
@@ -379,7 +402,7 @@ describe('weapons', () => {
       { id: 'w1', type: 'Ranged Weapon', name: 'Pistol',  img: null, system: { damage: 8, ap: -4 } },
       { id: 'w2', type: 'Melee Weapon',  name: 'Knife',   img: null, system: { damage: 4, ap:  0 } },
       { id: 'w3', type: 'Skill',         name: 'Shooting', img: null,
-        system: { type: 'active', category: 'combat', rating: 3, attribute: 'AGILITY', label: null } },
+        system: { type: 'active', category: 'COMBAT', rating: 3, attribute: 'AGILITY', label: null } },
     ];
     const actor = makeActor({ items });
     const handler = await build(actor);
@@ -588,7 +611,7 @@ describe('basics-tests', () => {
 
 describe('basics-realm', () => {
   it('is omitted when only one realm is available', async () => {
-    game.sr4.initiative.getAvailableRealms.mockReturnValueOnce(['physical']);
+    api.current.initiative.availableRealms.mockReturnValueOnce(['physical']);
     const handler = await build(makeActor());
 
     const calledGroups = handler.addActions.mock.calls.map(([, g]) => g.id);
@@ -596,7 +619,7 @@ describe('basics-realm', () => {
   });
 
   it('builds one action per available realm with the current one active', async () => {
-    game.sr4.initiative.getAvailableRealms.mockReturnValueOnce([
+    api.current.initiative.availableRealms.mockReturnValueOnce([
       'physical', 'matrix',
     ]);
     const actor = makeActor();
@@ -613,15 +636,16 @@ describe('basics-realm', () => {
   });
 
   it('prefers the combatant realm over the actor default while in combat', async () => {
-    game.sr4.initiative.getAvailableRealms.mockReturnValueOnce([
+    api.current.initiative.availableRealms.mockReturnValueOnce([
       'physical', 'matrix', 'astral',
     ]);
-    game.sr4.initiative.getCombatantRealm.mockReturnValueOnce('astral');
+    api.current.initiative.combatantRealm.mockReturnValueOnce('astral');
     const actor = makeActor();
     actor.id = 'a1';
+    actor.uuid = 'Actor.a1';
     actor.system.realm = 'physical';
     game.combat = {
-      combatants: { find: (fn) => [{ actor: { id: 'a1' } }].find(fn) },
+      combatants: { find: (fn) => [{ actor: { id: 'a1', uuid: 'Actor.a1' } }].find(fn) },
     };
 
     try {
@@ -633,18 +657,6 @@ describe('basics-realm', () => {
     }
   });
 
-  it('is omitted when the system initiative API is unavailable', async () => {
-    const initiative = game.sr4.initiative;
-    delete game.sr4.initiative;
-
-    try {
-      const handler = await build(makeActor());
-      const calledGroups = handler.addActions.mock.calls.map(([, g]) => g.id);
-      expect(calledGroups).not.toContain('basics-realm');
-    } finally {
-      game.sr4.initiative = initiative;
-    }
-  });
 });
 
 // -----------------------------------------------------------------------
@@ -823,35 +835,22 @@ describe('vehicle drone actions', () => {
     expect(actions[0].encodedValue).toBe('droneAction|maneuvering');
   });
 
-  it('falls back to autonomous pools when a rigger mode is stored but no rigger is linked', async () => {
+  it('asks the system for the pool of each drone action', async () => {
     const vehicle = makeVehicle({ controlMode: 'jumped' });
     await build(vehicle);
 
-    expect(game.sr4.rigging.resolveDronePool)
-      .toHaveBeenCalledWith(vehicle, null, 'autonomous', 'maneuvering');
+    expect(api.current.rigging.dronePool.mock.calls).toEqual([
+      [vehicle, 'maneuvering'], [vehicle, 'perception'], [vehicle, 'infiltration'],
+    ]);
   });
 
-  it('uses the stored mode when a rigger is linked', async () => {
-    const rigger = { id: 'rigger1' };
-    game.sr4.rigging.resolveRigger.mockResolvedValueOnce(rigger);
-    const vehicle = makeVehicle({ controlMode: 'jumped' });
-    await build(vehicle);
+  it('names the control mode the system rolls with', async () => {
+    api.current.rigging.dronePool.mockResolvedValue({ total: 9, mode: 'jumped', parts: [], warnings: [] });
+    const handler = await build(makeVehicle({ controlMode: 'jumped' }));
 
-    expect(game.sr4.rigging.resolveDronePool)
-      .toHaveBeenCalledWith(vehicle, rigger, 'jumped', 'maneuvering');
-  });
-
-  it('omits the drone actions group when the system rigging API is unavailable', async () => {
-    const rigging = game.sr4.rigging;
-    delete game.sr4.rigging;
-    try {
-      const handler = await build(makeVehicle());
-      const calledGroups = handler.addActions.mock.calls.map(([, g]) => g.id);
-      expect(calledGroups).not.toContain('basics-drone-actions');
-      expect(calledGroups).toContain('basics-control-mode');
-    } finally {
-      game.sr4.rigging = rigging;
-    }
+    const [maneuvering] = actionsFor(handler, 'basics-drone-actions');
+    expect(maneuvering.name).toBe('sr4.vehicle.actions.maneuvering (9)');
+    expect(maneuvering.tooltip).toBe('sr4.vehicle.actions.maneuvering · sr4.vehicle.controlModes.jumped');
   });
 });
 
@@ -871,7 +870,7 @@ describe('basics-links', () => {
   async function buildCharacterWith(linked, { magic = 4, technomancer = true } = {}) {
     const actor = makeActor({ attrs: { MAGIC: magic }, technomancer });
     actor.uuid = 'Actor.char1';
-    game.sr4.linkedActors.findLinkedActors.mockReturnValueOnce(linked);
+    api.current.linkedActors.find.mockReturnValueOnce(linked);
     return build(actor);
   }
 
@@ -882,7 +881,7 @@ describe('basics-links', () => {
       makeLinked({ id: 'foreign1', isOwner: false }),
     ]);
 
-    expect(game.sr4.linkedActors.findLinkedActors).toHaveBeenCalledWith('Actor.char1');
+    expect(api.current.linkedActors.find).toHaveBeenCalledWith('Actor.char1');
     const groups = handler.addActions.mock.calls.map(([actions, g]) => [g.nestId, actions.map(a => a.encodedValue)]);
     expect(groups).toEqual(expect.arrayContaining([
       ['magic_magic-spirits',   ['linkedActor|Actor.spirit1']],
@@ -977,7 +976,7 @@ describe('basics-links', () => {
     const actions = actionsFor(handler, 'basics-links');
     expect(actions).toHaveLength(1);
     expect(actions[0].encodedValue).toBe(`unlink|Actor.${type}1`);
-    expect(game.sr4.linkedActors.findLinkedActors).not.toHaveBeenCalledWith(`Actor.${type}1`);
+    expect(api.current.linkedActors.find).not.toHaveBeenCalledWith(`Actor.${type}1`);
   });
 
   it('offers no self-unlink to a linked vehicle', async () => {
@@ -1009,22 +1008,6 @@ describe('basics-links', () => {
     const handler = await build(actor);
 
     expect(calledGroups(handler)).not.toContain('basics-links');
-  });
-
-  it('omits the group when the system linked actors API is unavailable', async () => {
-    const linkedActors = game.sr4.linkedActors;
-    delete game.sr4.linkedActors;
-    try {
-      const actor = makeActor({ type: 'spirit' });
-      actor.isOwner = true;
-      actor.system = { ...actor.system, ownerUuid: 'Actor.char1' };
-
-      const handler = await build(actor);
-
-      expect(calledGroups(handler)).not.toContain('basics-links');
-    } finally {
-      game.sr4.linkedActors = linkedActors;
-    }
   });
 });
 
@@ -1158,7 +1141,7 @@ describe('sorting', () => {
   it('sorts skills alphabetically by their localized label within a category', async () => {
     const skill = (id, name, label) => ({
       id, type: 'Skill', name, img: null,
-      system: { type: 'active', rating: 1, category: 'combat', attribute: 'AGILITY', label },
+      system: { type: 'active', rating: 1, category: 'COMBAT', attribute: 'AGILITY', label },
     });
     const actor = makeActor({ items: [skill('s1', 'Zeta'), skill('s2', 'Ignored', 'Alpha'), skill('s3', 'Mid')] });
     const handler = await build(actor);
@@ -1197,9 +1180,8 @@ describe('sorting', () => {
 
 describe('effect templates', () => {
   function withTemplates(templates, fn) {
-    const effects = game.sr4.effects;
-    game.sr4.effects = { getAllEffectTemplates: () => templates };
-    return fn().finally(() => { game.sr4.effects = effects; });
+    api.current.effects.templates.mockReturnValue(templates);
+    return fn();
   }
 
   it('lists templates with an apply hint and duration', () => withTemplates(
@@ -1244,14 +1226,29 @@ describe('soak labels', () => {
     expect(soak.map(a => [a.name, a.tooltip])).toEqual([
       ['sr4.hud.soak.willpower (3)',     'sr4.hud.soak.willpower · 3 sr4.skills.dice'],
       ['sr4.hud.soak.body (4)',          'sr4.hud.soak.body · 4 sr4.skills.dice'],
-      ['sr4.hud.soak.bodyImpact (6)',    'sr4.hud.soak.bodyImpact · 4 + 2 = 6'],
-      ['sr4.hud.soak.bodyBallistic (9)', 'sr4.hud.soak.bodyBallistic · 4 + 5 = 9'],
+      ['sr4.hud.soak.bodyImpact (6)',    'sr4.hud.soak.bodyImpact · sr4.stats.BODY 4 + sr4.armor.impactarmor 2 = 6'],
+      ['sr4.hud.soak.bodyBallistic (9)', 'sr4.hud.soak.bodyBallistic · sr4.stats.BODY 4 + sr4.armor.ballisticarmor 5 = 9'],
     ]);
+  });
+
+  it('shows the soak bonuses the system counts', async () => {
+    api.current.rolls.pools.soak.mockReturnValue({
+      total: 6,
+      parts: [
+        { key: 'BODY', label: 'sr4.stats.BODY', value: 4 },
+        { key: 'soakBonus', label: 'sr4.bonus.soakBonus', value: 2 },
+      ],
+    });
+    const handler = await build(makeActor({ attrs: { BODY: 4 } }));
+
+    const body = actionsFor(handler, 'basics-soak').find(a => a.id === 'soak-body');
+    expect(body.name).toBe('sr4.hud.soak.body (6)');
+    expect(body.tooltip).toBe('sr4.hud.soak.body · sr4.stats.BODY 4 + sr4.bonus.soakBonus 2 = 6');
   });
 });
 
 describe('autosoft tooltip', () => {
-  it('uses localized Pilot and Rating labels', async () => {
+  it('lists pilot and autosoft from the system pool', async () => {
     const actor = makeActor({ type: 'vehicle', items: [
       { id: 'as1', type: 'Autosoft', name: 'Clearsight', img: null, system: { rating: 3 } },
     ] });
@@ -1259,7 +1256,7 @@ describe('autosoft tooltip', () => {
     const handler = await build(actor);
 
     expect(actionsFor(handler, 'basics-free-roll')[0].tooltip)
-      .toBe('sr4.vehicle.autonomous: sr4.vehicle.pilot 2 + sr4.hud.rating 3');
+      .toBe('sr4.vehicle.autonomous: sr4.vehicle.pilot 2 + Clearsight 3 = 5');
   });
 });
 

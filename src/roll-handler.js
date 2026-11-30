@@ -3,25 +3,29 @@
  */
 
 import {
+  api,
   loc,
   fmt,
+  attributeValue,
   doubleEdgePool,
-  soakPools,
+  soakPool,
   attributeTestPool,
-  autosoftPool,
-  findActiveCombatant,
   actionCategories,
 } from './utils.js';
 import { ATTRIBUTE_TESTS, SOAK_MODES } from './constants.js';
 
+const EDGE_LIMIT_WARNINGS = {
+  add:   'sr4.hud.edge.maxreached',
+  spend: 'sr4.hud.edge.nocurrent',
+};
+
 export function createRollHandler(coreModule) {
   return class SR4RollHandler extends coreModule.api.RollHandler {
-    get #dialog() { return game.sr4.dialogUtility; }
 
     async handleActionClick(event, encodedValue) {
       const [type, id] = encodedValue.split('|');
       const actor = this.actor;
-      const sr4 = game.sr4;
+      const sys = api();
 
       if (event.ctrlKey && type === 'effectToggle') return this.#refreshAfter(actor.effects.get(id)?.delete());
       if (event.ctrlKey && type === 'weapon')       return this.#toggleEquip(actor, id);
@@ -39,27 +43,27 @@ export function createRollHandler(coreModule) {
         case 'edge':             return this.#adjustEdge(actor, id);
         case 'attribute':        return this.#rollAttribute(actor, id);
         case 'edgeRoll':         return this.#rollEdge(actor);
-        case 'freeRoll':         return this.#dialog.handleFreeRoll();
+        case 'freeRoll':         return sys.rolls.free();
         case 'soak':             return this.#rollSoak(actor, id);
         case 'attrTest':         return this.#rollAttrTest(actor, id);
         case 'autosoft':         return this.#rollAutosoft(actor, id);
-        case 'controlMode':      return this.#refreshAfter(actor.update({ 'system.controlMode': id }));
-        case 'realm':            return this.#setRealm(actor, id);
-        case 'droneAction':      return sr4.rigging?.openDroneRollDialog?.(actor, id);
-        case 'effectToggle':     return this.#refreshAfter(actor.toggleEffect(id));
-        case 'effectTemplate':   return this.#refreshAfter(actor.applyEffectTemplate(id));
+        case 'controlMode':      return this.#refreshAfter(sys.actors.setControlMode(actor, id));
+        case 'realm':            return this.#refreshAfter(sys.actors.setRealm(actor, id));
+        case 'droneAction':      return sys.rigging.openDroneRoll(actor, id);
+        case 'effectToggle':     return this.#refreshAfter(sys.effects.toggle(actor, id));
+        case 'effectTemplate':   return this.#refreshAfter(sys.effects.applyTemplate(actor, id));
         case 'itemEffectToggle': return this.#toggleItemEffect(actor, id);
         case 'itemSheet':        return this.#openItemSheet(actor, id);
         case 'equip':            return this.#toggleEquip(actor, id);
         case 'summon':           return this.#refreshAfter(id === 'watcher'
-                                   ? sr4.SummoningFlow.startWatcher(actor)
-                                   : sr4.SummoningFlow.start(actor, id));
-        case 'threading':        return this.#refreshAfter(sr4.ThreadingFlow.start(actor));
-        case 'banish':           return this.#refreshAfter(sr4.DismissalFlow.start(actor, 'spirit'));
-        case 'decompile':        return this.#refreshAfter(sr4.DismissalFlow.start(actor, 'sprite'));
-        case 'bind':             return this.#refreshAfter(sr4.BindingFlow.startTargeted(actor, id));
-        case 'matrixAttack':     return this.#refreshAfter(sr4.CybercombatFlow.start(actor));
-        case 'jackOut':          return this.#refreshAfter(sr4.CybercombatFlow.jackOut(actor));
+                                   ? sys.summoning.summonWatcher(actor)
+                                   : sys.summoning.summon(actor, id));
+        case 'threading':        return this.#refreshAfter(sys.resonance.thread(actor));
+        case 'banish':           return this.#refreshAfter(sys.summoning.dismiss(actor, 'spirit'));
+        case 'decompile':        return this.#refreshAfter(sys.summoning.dismiss(actor, 'sprite'));
+        case 'bind':             return this.#refreshAfter(sys.summoning.bindTargeted(actor, id));
+        case 'matrixAttack':     return this.#refreshAfter(sys.matrix.attack(actor));
+        case 'jackOut':          return this.#refreshAfter(sys.matrix.jackOut(actor));
         case 'unlink':           return this.#unlink(id);
         case 'linkedActor':      return this.#bindLinked(actor, id);
       }
@@ -80,16 +84,16 @@ export function createRollHandler(coreModule) {
     async #rollAutosoft(actor, autosoftId) {
       const autosoft = actor.items.get(autosoftId);
       if (!autosoft) return;
-      this.#dialog.openActionDialog(
+      api().rolls.action(
         actor,
         `${loc('sr4.vehicle.autonomous')}: ${autosoft.name}`,
-        autosoftPool(actor, autosoft).total
+        api().rolls.pools.autosoft(actor, autosoft).total
       );
     }
 
     async #rollSkill(actor, skillId) {
       const skill = actor.items.get(skillId);
-      if (skill) this.#dialog.handleSkillRoll(actor, skill.name);
+      if (skill) api().rolls.skill(actor, skill.name);
     }
 
     /** Shift+Click on a weapon: ranged with an ammo store reloads, everything else rolls. */
@@ -97,8 +101,8 @@ export function createRollHandler(coreModule) {
       const weapon = actor.items.get(weaponId);
       if (!weapon) return;
 
-      if (weapon.type === 'Ranged Weapon' && weapon.system.maxAmmo > 0) {
-        return this.#refreshAfter(game.sr4.reloadWeapon(actor, weaponId));
+      if (api().items.weapon(weapon)?.ammo) {
+        return this.#refreshAfter(api().combat.reload(actor, weaponId));
       }
       return this.#rollWeapon(actor, weaponId);
     }
@@ -107,35 +111,17 @@ export function createRollHandler(coreModule) {
       const weapon = actor.items.get(weaponId);
       if (!weapon) return;
 
-      if (actor.type === 'vehicle' && game.sr4.rigging?.openDroneAttackDialog) {
-        return game.sr4.rigging.openDroneAttackDialog(actor, weapon);
+      if (actor.type === 'vehicle') return api().rigging.openDroneAttack(actor, weapon);
+
+      if (!(await api().combat.attack(actor, weapon))) {
+        ui.notifications?.warn(fmt('sr4.hud.weapons.noAttackSkill', { name: weapon.name }));
       }
-
-      const skill = actor.findByAttackSkill(weapon.system.attackSkill);
-      if (!skill) return ui.notifications?.warn(fmt('sr4.hud.weapons.noAttackSkill', { name: weapon.name }));
-
-      await this.#dialog.handleAttackRoll(actor, skill.name, weapon);
-    }
-
-    async #setRealm(actor, realm) {
-      const combatant = findActiveCombatant(actor, this.token);
-
-      if (combatant) {
-        await combatant.setFlag('shadowrun4e', 'realm', realm);
-        if (combatant.initiative !== null) {
-          await combatant.combat.rollInitiative([combatant.id]);
-        }
-      } else {
-        await actor.update({ 'system.realm': realm });
-      }
-
-      this.#updateHud();
     }
 
     async #castSpell(actor, spellId) {
       const spell = actor.items.get(spellId);
       if (!spell) return;
-      await game.sr4.SpellcastingFlow.start(actor, spell);
+      await api().magic.castSpell(actor, spell);
     }
 
     // -----------------------------------------------------------------------
@@ -143,24 +129,24 @@ export function createRollHandler(coreModule) {
     // -----------------------------------------------------------------------
 
     async #rollAttribute(actor, attribute) {
-      const value = Math.max(actor.getAttribute(attribute) - 1, 1);
-      this.#dialog.openActionDialog(actor, loc(`sr4.stats.${attribute}`), value);
+      const value = Math.max(attributeValue(actor, attribute) - 1, 1);
+      api().rolls.action(actor, loc(`sr4.stats.${attribute}`), value);
     }
 
     async #rollEdge(actor) {
-      this.#dialog.openActionDialog(actor, loc('sr4.hud.edge.double'), doubleEdgePool(actor));
+      api().rolls.action(actor, loc('sr4.hud.edge.double'), doubleEdgePool(actor));
     }
 
     async #rollSoak(actor, mode) {
       const soak = SOAK_MODES.find(s => s.mode === mode);
       if (!soak) return;
-      this.#dialog.openActionDialog(actor, loc(soak.label), soakPools(actor).pools[mode]);
+      api().rolls.action(actor, loc(soak.label), soakPool(actor, mode).total);
     }
 
     async #rollAttrTest(actor, key) {
       const test = ATTRIBUTE_TESTS.find(t => t.key === key);
       if (!test) return;
-      this.#dialog.openActionDialog(actor, loc(`sr4.hud.tests.${key}`), attributeTestPool(actor, test).total);
+      api().rolls.action(actor, loc(`sr4.hud.tests.${key}`), attributeTestPool(actor, test).total);
     }
 
     // -----------------------------------------------------------------------
@@ -168,7 +154,7 @@ export function createRollHandler(coreModule) {
     // -----------------------------------------------------------------------
 
     async #dealDamage(actor, track) {
-      const monitor = actor.system.conditionMonitor[track];
+      const monitor = api().actors.status(actor).monitors[track];
       if (!monitor) return;
 
       await foundry.applications.api.DialogV2.wait({
@@ -193,57 +179,38 @@ export function createRollHandler(coreModule) {
             action: 'deal',
             callback: async (_event, button) => {
               const dmg = Math.max(parseInt(button.form.querySelector('#monitor-value').value) || 0, 0);
-              await actor.dealMonitorDamage(track, dmg);
+              await api().actors.dealDamage(actor, track, dmg);
             },
           },
           {
             label: loc('sr4.hud.monitor.reset'),
             action: 'reset',
-            callback: async () => actor.resetMonitor(track),
+            callback: async () => api().actors.resetMonitor(actor, track),
           },
         ],
       });
     }
 
     async #rollAction(actor, id) {
-      const action = actor.items.get(id);
+      const item = actor.items.get(id);
+      const action = item && api().items.action(item);
       if (!action) return;
 
-      const numDice = (action.system.rating1 ?? 0) + (action.system.rating2 ?? 0);
-      const category = action.system.category;
-
-      if (actionCategories().includes(category) && this.#dialog.openMatrixActionDialog) {
-        return this.#dialog.openMatrixActionDialog(actor, action.name, numDice, category);
+      if (actionCategories().includes(action.category)) {
+        return api().rolls.matrixAction(actor, item.name, action.dice, action.category);
       }
-      this.#dialog.openActionDialog(actor, action.name, numDice);
+      api().rolls.action(actor, item.name, action.dice);
     }
 
     // -----------------------------------------------------------------------
     // Edge management
     // -----------------------------------------------------------------------
 
-    async #adjustEdge(actor, action) {
-      const current = actor.getAttribute('CURRENTEDGE');
-      const max     = actor.getAttribute('EDGE');
-      let newValue;
-
-      switch (action) {
-        case 'add':
-          if (current >= max) { ui.notifications?.warn(loc('sr4.hud.edge.maxreached')); return; }
-          newValue = current + 1;
-          break;
-        case 'spend':
-          if (current <= 0)  { ui.notifications?.warn(loc('sr4.hud.edge.nocurrent')); return; }
-          newValue = current - 1;
-          break;
-        case 'reset':
-          newValue = max;
-          break;
-        default:
-          return;
-      }
-
-      await actor.update({ 'system.sheetStats.CURRENTEDGE': newValue });
+    async #adjustEdge(actor, operation) {
+      if (!['add', 'spend', 'reset'].includes(operation)) return;
+      const { changed } = await api().actors.adjustEdge(actor, operation);
+      const warning = EDGE_LIMIT_WARNINGS[operation];
+      if (!changed && warning) ui.notifications?.warn(loc(warning));
     }
 
     // -----------------------------------------------------------------------
@@ -263,8 +230,9 @@ export function createRollHandler(coreModule) {
 
     async #toggleEquip(actor, itemId) {
       const item = actor.items.get(itemId);
-      if (!item) return;
-      await this.#refreshAfter(item.update({ 'system.equipped': !item.system.equipped }));
+      const equipped = item && api().items.info(item).equipped;
+      if (typeof equipped !== 'boolean') return;
+      await this.#refreshAfter(api().items.setEquipped(item, !equipped));
     }
 
     // -----------------------------------------------------------------------
@@ -275,13 +243,13 @@ export function createRollHandler(coreModule) {
     async #bindLinked(actor, uuid) {
       const target = await fromUuid(uuid);
       if (!target) return ui.notifications?.warn(loc('sr4.ui.linkedActorNotFound'));
-      await this.#refreshAfter(game.sr4.BindingFlow.start(actor, target));
+      await this.#refreshAfter(api().summoning.bind(actor, target));
     }
 
     async #unlink(uuid) {
       const linked = await fromUuid(uuid);
       if (!linked) return ui.notifications?.warn(loc('sr4.ui.linkedActorNotFound'));
-      if (await game.sr4.linkedActors?.confirmAndUnlink(linked)) this.#updateHud();
+      if (await api().linkedActors.confirmAndUnlink(linked)) this.#updateHud();
     }
   };
 }

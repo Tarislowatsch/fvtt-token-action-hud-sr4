@@ -1,8 +1,25 @@
-import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import { useFakeSystemApi } from './helpers/fake-system-api.mjs';
+import { hudApiStubs } from './helpers/hud-api.mjs';
+import { createSystemApiMock } from './helpers/system-api-mock.js';
+import { REQUIRED_API } from '../src/system-api-check.js';
 import '../src/system-manager.js';
 
-// The module registers its bootstrap on import; grab it before clearMocks wipes the call log.
-const [, bootstrap] = Hooks.once.mock.calls.find(([event]) => event === 'tokenActionHudCoreApiReady');
+const api = useFakeSystemApi(() => hudApiStubs());
+
+// The module registers its hooks on import; grab them before clearMocks wipes the call log.
+const hook = (event) => Hooks.once.mock.calls.find(([name]) => name === event)[1];
+const init = hook('init');
+const ready = hook('ready');
+const bootstrap = hook('tokenActionHudCoreApiReady');
+
+/** Runs the init hook against a system API of the given version. */
+function startWith(version) {
+  const mock = createSystemApiMock(hudApiStubs());
+  game.system = { id: 'shadowrun4e', api: version === null ? undefined : { ...mock, version } };
+  init();
+  game.system = { id: 'shadowrun4e', api: mock };
+}
 
 const coreModule = {
   api: {
@@ -20,6 +37,7 @@ let calledHooks;
 let registeredHooks;
 
 beforeAll(async () => {
+  startWith(createSystemApiMock().version);
   module = { id: 'token-action-hud-sr4' };
   game.modules = { get: vi.fn(() => module) };
   Hooks.on = vi.fn();
@@ -49,6 +67,52 @@ describe('bootstrap', () => {
     expect(manager.getActionHandler()).toBeInstanceOf(coreModule.api.ActionHandler);
     expect(manager.getRollHandler()).toBeInstanceOf(coreModule.api.RollHandler);
     expect(manager.getAvailableRollHandlers()).toEqual({ core: 'SR4 Default' });
+  });
+});
+
+describe('unsupported system API', () => {
+  afterAll(() => startWith(createSystemApiMock().version));
+
+  it.each([
+    ['missing', null, '–'],
+    ['too old', '0.9.0', '0.9.0'],
+    ['of another major', '2.0.0', '2.0.0'],
+  ])('keeps the HUD off and tells the GM when the API is %s', async (_case, version, found) => {
+    startWith(version);
+    const other = { id: 'token-action-hud-sr4' };
+    game.modules = { get: vi.fn(() => other) };
+    game.user = { isGM: true };
+    ui.notifications.error = vi.fn();
+
+    await bootstrap(coreModule);
+    ready();
+
+    expect(other.api).toBeUndefined();
+    expect(Hooks.call).not.toHaveBeenCalled();
+    expect(ui.notifications.error).toHaveBeenCalledWith(
+      `sr4.hud.apiUnsupported ${REQUIRED_API} ${found}`,
+      { permanent: true }
+    );
+  });
+
+  it('only tells GMs', () => {
+    startWith('0.9.0');
+    game.user = { isGM: false };
+    ui.notifications.error = vi.fn();
+
+    ready();
+
+    expect(ui.notifications.error).not.toHaveBeenCalled();
+  });
+
+  it('stays quiet when the API fits', () => {
+    startWith('1.0.3');
+    game.user = { isGM: true };
+    ui.notifications.error = vi.fn();
+
+    ready();
+
+    expect(ui.notifications.error).not.toHaveBeenCalled();
   });
 });
 
@@ -103,10 +167,10 @@ describe('layout covers every group the action handler uses', () => {
   function itemsForEverything() {
     const effects = { contents: [{ id: 'ie1', name: 'Item Effect', disabled: false }] };
     const items = [];
-    for (const category of ['combat', 'physical', 'social', 'technical', 'matrix', 'magic', 'vehicle', 'misc', 'resonance']) {
+    for (const category of ['COMBAT', 'PHYSICAL', 'SOCIAL', 'TECHNICAL', 'MATRIX', 'MAGIC', 'VEHICLE', 'MISC', 'RESONANCE']) {
       items.push({ id: `as-${category}`, type: 'Skill', name: category, system: { type: 'active', rating: 1, category } });
     }
-    for (const category of ['academic', 'street', 'language', 'hobby', 'misc']) {
+    for (const category of ['ACADEMIC', 'STREET', 'LANGUAGE', 'HOBBY', 'MISC']) {
       items.push({ id: `ks-${category}`, type: 'Skill', name: category, system: { type: 'knowledge', rating: 1, category } });
     }
     for (const category of ['COMBAT', 'DETECTION', 'HEALTH', 'ILLUSION', 'GEOMANCY', 'MANIPULATION']) {
@@ -138,17 +202,10 @@ describe('layout covers every group the action handler uses', () => {
 
   /** Builds a fully equipped actor of the given type and returns the nestIds it filled. */
   async function buildEverything(type, system) {
-    const templates = game.sr4.effects;
-    const realms = game.sr4.initiative.getAvailableRealms;
-    game.sr4.effects = { getAllEffectTemplates: () => [{ key: 't1', name: 'Template', changes: [] }] };
-    game.sr4.initiative.getAvailableRealms = () => ['physical', 'astral'];
-    game.sr4.linkedActors.findLinkedActors.mockReturnValueOnce(['spirit', 'sprite', 'vehicle'].map(t => ({ id: t, uuid: `Actor.${t}`, name: t, type: t, isOwner: true })));
-    try {
-      return await usedNestIds(makeActor({ type, items: itemsForEverything(), system, attrs: { MAGIC: 5 } }));
-    } finally {
-      game.sr4.effects = templates;
-      game.sr4.initiative.getAvailableRealms = realms;
-    }
+    api.current.effects.templates.mockReturnValue([{ key: 't1', name: 'Template', changes: [] }]);
+    api.current.initiative.availableRealms.mockReturnValue(['physical', 'astral']);
+    api.current.linkedActors.find.mockReturnValueOnce(['spirit', 'sprite', 'vehicle'].map(t => ({ id: t, uuid: `Actor.${t}`, name: t, type: t, isOwner: true })));
+    return usedNestIds(makeActor({ type, items: itemsForEverything(), system, attrs: { MAGIC: 5 } }));
   }
 
   function unknownGroups(used) {

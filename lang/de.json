@@ -2,6 +2,7 @@
   "sr4": {
     "hud": {
       "activeSkills": "Aktive Fertigkeiten",
+      "apiUnsupported": "Token Action HUD SR4 braucht die System-API von Shadowrun 4e ab {required} innerhalb derselben Hauptversion (gefunden: {found}). Das HUD bleibt aus.",
       "actions": {
         "tab": "Aktionen",
         "categories": {
@@ -28,6 +29,7 @@
         "tab": "Zustandsmonitor",
         "physical": "Körperlicher Zustandsmonitor",
         "stun": "Geistiger Zustandsmonitor",
+        "matrix": "Matrix-Zustandsmonitor",
         "reset": "Zurücksetzen",
         "deal": "Schaden austeilen",
         "dealAmount": "Schadensmenge"

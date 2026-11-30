@@ -1,5 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
+import { useFakeSystemApi } from './helpers/fake-system-api.mjs';
+import { hudApiStubs } from './helpers/hud-api.mjs';
 import { createRollHandler } from '../src/roll-handler.js';
+
+const api = useFakeSystemApi(() => hudApiStubs());
 
 const coreModule = {
   api: {
@@ -32,41 +36,27 @@ function makeHandler(actor) {
 // Edge management
 // -----------------------------------------------------------------------
 
-describe('edge|add', () => {
-  it('increments current edge by 1', async () => {
-    const actor = makeActor({ currentEdge: 3, maxEdge: 5 });
-    await makeHandler(actor).handleActionClick({}, 'edge|add');
-    expect(actor.update).toHaveBeenCalledWith({ 'system.sheetStats.CURRENTEDGE': 4 });
+describe('edge management', () => {
+  it.each(['add', 'spend', 'reset'])('lets the system %s edge', async (operation) => {
+    const actor = makeActor();
+    await makeHandler(actor).handleActionClick({}, `edge|${operation}`);
+    expect(api.current.actors.adjustEdge).toHaveBeenCalledWith(actor, operation);
+    expect(ui.notifications.warn).not.toHaveBeenCalled();
   });
 
-  it('warns and skips update when already at max', async () => {
-    const actor = makeActor({ currentEdge: 5, maxEdge: 5 });
-    await makeHandler(actor).handleActionClick({}, 'edge|add');
-    expect(actor.update).not.toHaveBeenCalled();
-    expect(ui.notifications.warn).toHaveBeenCalled();
-  });
-});
-
-describe('edge|spend', () => {
-  it('decrements current edge by 1', async () => {
-    const actor = makeActor({ currentEdge: 3, maxEdge: 5 });
-    await makeHandler(actor).handleActionClick({}, 'edge|spend');
-    expect(actor.update).toHaveBeenCalledWith({ 'system.sheetStats.CURRENTEDGE': 2 });
+  it.each([
+    ['add',   'sr4.hud.edge.maxreached'],
+    ['spend', 'sr4.hud.edge.nocurrent'],
+  ])('warns when %s hits the limit', async (operation, warning) => {
+    api.current.actors.adjustEdge.mockResolvedValueOnce({ value: 5, changed: false });
+    await makeHandler(makeActor()).handleActionClick({}, `edge|${operation}`);
+    expect(ui.notifications.warn).toHaveBeenCalledWith(warning);
   });
 
-  it('warns and skips update when edge is already 0', async () => {
-    const actor = makeActor({ currentEdge: 0, maxEdge: 5 });
-    await makeHandler(actor).handleActionClick({}, 'edge|spend');
-    expect(actor.update).not.toHaveBeenCalled();
-    expect(ui.notifications.warn).toHaveBeenCalled();
-  });
-});
-
-describe('edge|reset', () => {
-  it('sets edge back to max', async () => {
-    const actor = makeActor({ currentEdge: 2, maxEdge: 5 });
-    await makeHandler(actor).handleActionClick({}, 'edge|reset');
-    expect(actor.update).toHaveBeenCalledWith({ 'system.sheetStats.CURRENTEDGE': 5 });
+  it('does not warn when a reset changes nothing', async () => {
+    api.current.actors.adjustEdge.mockResolvedValueOnce({ value: 5, changed: false });
+    await makeHandler(makeActor()).handleActionClick({}, 'edge|reset');
+    expect(ui.notifications.warn).not.toHaveBeenCalled();
   });
 });
 
@@ -75,59 +65,11 @@ describe('edge|reset', () => {
 // -----------------------------------------------------------------------
 
 describe('realm|<realm>', () => {
-  it('updates the actor default realm outside of combat', async () => {
+  it('lets the system switch the realm and refreshes the HUD', async () => {
     const actor = makeActor();
     await makeHandler(actor).handleActionClick({}, 'realm|matrix');
-    expect(actor.update).toHaveBeenCalledWith({ 'system.realm': 'matrix' });
-  });
-
-  it('sets the combatant flag and rerolls a rolled initiative in combat', async () => {
-    const actor = makeActor();
-    actor.id = 'a1';
-    const rollInitiative = vi.fn().mockResolvedValue(undefined);
-    const combatant = {
-      id: 'c1',
-      actor: { id: 'a1' },
-      initiative: 12,
-      setFlag: vi.fn().mockResolvedValue(undefined),
-      combat: { rollInitiative },
-    };
-    game.combat = {
-      combatants: { find: (fn) => [combatant].find(fn) },
-    };
-
-    try {
-      await makeHandler(actor).handleActionClick({}, 'realm|astral');
-      expect(combatant.setFlag).toHaveBeenCalledWith('shadowrun4e', 'realm', 'astral');
-      expect(rollInitiative).toHaveBeenCalledWith(['c1']);
-      expect(actor.update).not.toHaveBeenCalled();
-    } finally {
-      game.combat = null;
-    }
-  });
-
-  it('does not reroll when the combatant has no initiative yet', async () => {
-    const actor = makeActor();
-    actor.id = 'a1';
-    const rollInitiative = vi.fn();
-    const combatant = {
-      id: 'c1',
-      actor: { id: 'a1' },
-      initiative: null,
-      setFlag: vi.fn().mockResolvedValue(undefined),
-      combat: { rollInitiative },
-    };
-    game.combat = {
-      combatants: { find: (fn) => [combatant].find(fn) },
-    };
-
-    try {
-      await makeHandler(actor).handleActionClick({}, 'realm|matrix');
-      expect(combatant.setFlag).toHaveBeenCalledWith('shadowrun4e', 'realm', 'matrix');
-      expect(rollInitiative).not.toHaveBeenCalled();
-    } finally {
-      game.combat = null;
-    }
+    expect(api.current.actors.setRealm).toHaveBeenCalledWith(actor, 'matrix');
+    expect(game.tokenActionHud.update).toHaveBeenCalled();
   });
 });
 
@@ -139,14 +81,14 @@ describe('soak|body-ballistic', () => {
   it('uses pre-computed actor armor totals', async () => {
     const actor = makeActor({ body: 4, armor: { ballistic: 5, impact: 3 } });
     await makeHandler(actor).handleActionClick({}, 'soak|body-ballistic');
-    expect(game.sr4.dialogUtility.openActionDialog)
+    expect(api.current.rolls.action)
       .toHaveBeenCalledWith(actor, 'sr4.hud.soak.bodyBallistic', 9); // 4+5
   });
 
   it('defaults to 0 when no armor is present', async () => {
     const actor = makeActor({ body: 4 });
     await makeHandler(actor).handleActionClick({}, 'soak|body-ballistic');
-    expect(game.sr4.dialogUtility.openActionDialog)
+    expect(api.current.rolls.action)
       .toHaveBeenCalledWith(actor, 'sr4.hud.soak.bodyBallistic', 4);
   });
 });
@@ -159,14 +101,14 @@ describe('attribute roll', () => {
   it('opens dialog with attribute value minus 1', async () => {
     const actor = makeActor({ body: 5 });
     await makeHandler(actor).handleActionClick({}, 'attribute|BODY');
-    expect(game.sr4.dialogUtility.openActionDialog)
+    expect(api.current.rolls.action)
       .toHaveBeenCalledWith(actor, 'sr4.stats.BODY', 4);
   });
 
   it('clamps to minimum 1 die when attribute is 1', async () => {
     const actor = makeActor({ body: 1 });
     await makeHandler(actor).handleActionClick({}, 'attribute|BODY');
-    expect(game.sr4.dialogUtility.openActionDialog)
+    expect(api.current.rolls.action)
       .toHaveBeenCalledWith(actor, 'sr4.stats.BODY', 1);
   });
 });
@@ -179,35 +121,35 @@ describe('attrTest', () => {
   it('sums Willpower + Charisma for composure', async () => {
     const actor = makeActor({ attrs: { WILLPOWER: 4, CHARISMA: 3 } });
     await makeHandler(actor).handleActionClick({}, 'attrTest|composure');
-    expect(game.sr4.dialogUtility.openActionDialog)
+    expect(api.current.rolls.action)
       .toHaveBeenCalledWith(actor, 'sr4.hud.tests.composure', 7);
   });
 
   it('sums Intuition + Charisma for judgeIntentions', async () => {
     const actor = makeActor({ attrs: { INTUITION: 5, CHARISMA: 2 } });
     await makeHandler(actor).handleActionClick({}, 'attrTest|judgeIntentions');
-    expect(game.sr4.dialogUtility.openActionDialog)
+    expect(api.current.rolls.action)
       .toHaveBeenCalledWith(actor, 'sr4.hud.tests.judgeIntentions', 7);
   });
 
   it('sums Logic + Willpower for memory', async () => {
     const actor = makeActor({ attrs: { LOGIC: 3, WILLPOWER: 4 } });
     await makeHandler(actor).handleActionClick({}, 'attrTest|memory');
-    expect(game.sr4.dialogUtility.openActionDialog)
+    expect(api.current.rolls.action)
       .toHaveBeenCalledWith(actor, 'sr4.hud.tests.memory', 7);
   });
 
   it('sums Strength + Body for liftCarry', async () => {
     const actor = makeActor({ attrs: { STRENGTH: 6, BODY: 4 } });
     await makeHandler(actor).handleActionClick({}, 'attrTest|liftCarry');
-    expect(game.sr4.dialogUtility.openActionDialog)
+    expect(api.current.rolls.action)
       .toHaveBeenCalledWith(actor, 'sr4.hud.tests.liftCarry', 10);
   });
 
   it('does nothing for an unknown test key', async () => {
     const actor = makeActor();
     await makeHandler(actor).handleActionClick({}, 'attrTest|unknown');
-    expect(game.sr4.dialogUtility.openActionDialog).not.toHaveBeenCalled();
+    expect(api.current.rolls.action).not.toHaveBeenCalled();
   });
 });
 
@@ -229,8 +171,8 @@ describe('weapon shortcuts', () => {
 
     await makeHandler(actor).handleActionClick({ ctrlKey: true }, 'weapon|w1');
 
-    expect(weapon.update).toHaveBeenCalledWith({ 'system.equipped': true });
-    expect(game.sr4.dialogUtility.handleAttackRoll).not.toHaveBeenCalled();
+    expect(api.current.items.setEquipped).toHaveBeenCalledWith(weapon, true);
+    expect(api.current.combat.attack).not.toHaveBeenCalled();
   });
 
   it('Ctrl+Click toggles equip for a ranged weapon', async () => {
@@ -239,8 +181,8 @@ describe('weapon shortcuts', () => {
 
     await makeHandler(actor).handleActionClick({ ctrlKey: true }, 'weapon|w1');
 
-    expect(weapon.update).toHaveBeenCalledWith({ 'system.equipped': false });
-    expect(game.sr4.reloadWeapon).not.toHaveBeenCalled();
+    expect(api.current.items.setEquipped).toHaveBeenCalledWith(weapon, false);
+    expect(api.current.combat.reload).not.toHaveBeenCalled();
   });
 
   it('Shift+Click reloads a ranged weapon with maxAmmo > 0', async () => {
@@ -249,31 +191,29 @@ describe('weapon shortcuts', () => {
 
     await makeHandler(actor).handleActionClick({ shiftKey: true }, 'weapon|w1');
 
-    expect(game.sr4.reloadWeapon).toHaveBeenCalledWith(actor, 'w1');
+    expect(api.current.combat.reload).toHaveBeenCalledWith(actor, 'w1');
     expect(game.tokenActionHud.update).toHaveBeenCalled();
-    expect(game.sr4.dialogUtility.handleAttackRoll).not.toHaveBeenCalled();
+    expect(api.current.combat.attack).not.toHaveBeenCalled();
   });
 
   it('Shift+Click falls back to a normal roll for a ranged weapon without ammo store', async () => {
     const weapon = { id: 'w1', type: 'Ranged Weapon', system: { maxAmmo: 0, attackSkill: 'pistols' } };
     const actor = makeActorWithWeapon(weapon);
-    actor.findByAttackSkill = vi.fn(() => ({ name: 'Pistols' }));
 
     await makeHandler(actor).handleActionClick({ shiftKey: true }, 'weapon|w1');
 
-    expect(game.sr4.reloadWeapon).not.toHaveBeenCalled();
-    expect(game.sr4.dialogUtility.handleAttackRoll).toHaveBeenCalledWith(actor, 'Pistols', weapon);
+    expect(api.current.combat.reload).not.toHaveBeenCalled();
+    expect(api.current.combat.attack).toHaveBeenCalledWith(actor, weapon);
   });
 
   it('Shift+Click falls back to a normal roll for a melee weapon', async () => {
     const weapon = { id: 'w1', type: 'Melee Weapon', system: { attackSkill: 'blades' } };
     const actor = makeActorWithWeapon(weapon);
-    actor.findByAttackSkill = vi.fn(() => ({ name: 'Blades' }));
 
     await makeHandler(actor).handleActionClick({ shiftKey: true }, 'weapon|w1');
 
-    expect(game.sr4.reloadWeapon).not.toHaveBeenCalled();
-    expect(game.sr4.dialogUtility.handleAttackRoll).toHaveBeenCalledWith(actor, 'Blades', weapon);
+    expect(api.current.combat.reload).not.toHaveBeenCalled();
+    expect(api.current.combat.attack).toHaveBeenCalledWith(actor, weapon);
   });
 
   it('does nothing when the weapon is not found', async () => {
@@ -285,12 +225,11 @@ describe('weapon shortcuts', () => {
   it('rolls normally without modifier keys', async () => {
     const weapon = { id: 'w1', type: 'Ranged Weapon', system: { maxAmmo: 15, currentAmmo: 3, attackSkill: 'pistols' } };
     const actor = makeActorWithWeapon(weapon);
-    actor.findByAttackSkill = vi.fn(() => ({ name: 'Pistols' }));
 
     await makeHandler(actor).handleActionClick({}, 'weapon|w1');
 
-    expect(game.sr4.reloadWeapon).not.toHaveBeenCalled();
-    expect(game.sr4.dialogUtility.handleAttackRoll).toHaveBeenCalledWith(actor, 'Pistols', weapon);
+    expect(api.current.combat.reload).not.toHaveBeenCalled();
+    expect(api.current.combat.attack).toHaveBeenCalledWith(actor, weapon);
   });
 });
 
@@ -354,13 +293,13 @@ describe('equip', () => {
   it('toggles an unequipped item to equipped', async () => {
     const { actor, item } = makeActorWithItem({ equipped: false });
     await makeHandler(actor).handleActionClick({}, 'equip|i1');
-    expect(item.update).toHaveBeenCalledWith({ 'system.equipped': true });
+    expect(api.current.items.setEquipped).toHaveBeenCalledWith(item, true);
   });
 
   it('toggles an equipped item to unequipped', async () => {
     const { actor, item } = makeActorWithItem({ equipped: true });
     await makeHandler(actor).handleActionClick({}, 'equip|i1');
-    expect(item.update).toHaveBeenCalledWith({ 'system.equipped': false });
+    expect(api.current.items.setEquipped).toHaveBeenCalledWith(item, false);
   });
 
   it('does nothing when the item is not found', async () => {
@@ -405,7 +344,7 @@ describe('banish', () => {
   it('starts DismissalFlow for a spirit and refreshes the HUD', async () => {
     const actor = makeActor();
     await makeHandler(actor).handleActionClick({}, 'banish|spirit');
-    expect(game.sr4.DismissalFlow.start).toHaveBeenCalledWith(actor, 'spirit');
+    expect(api.current.summoning.dismiss).toHaveBeenCalledWith(actor, 'spirit');
     expect(game.tokenActionHud.update).toHaveBeenCalled();
   });
 });
@@ -414,7 +353,7 @@ describe('decompile', () => {
   it('starts DismissalFlow for a sprite and refreshes the HUD', async () => {
     const actor = makeActor();
     await makeHandler(actor).handleActionClick({}, 'decompile|sprite');
-    expect(game.sr4.DismissalFlow.start).toHaveBeenCalledWith(actor, 'sprite');
+    expect(api.current.summoning.dismiss).toHaveBeenCalledWith(actor, 'sprite');
     expect(game.tokenActionHud.update).toHaveBeenCalled();
   });
 });
@@ -423,21 +362,21 @@ describe('bind', () => {
   it('starts BindingFlow.startTargeted for a spirit', async () => {
     const actor = makeActor();
     await makeHandler(actor).handleActionClick({}, 'bind|spirit');
-    expect(game.sr4.BindingFlow.startTargeted).toHaveBeenCalledWith(actor, 'spirit');
+    expect(api.current.summoning.bindTargeted).toHaveBeenCalledWith(actor, 'spirit');
     expect(game.tokenActionHud.update).toHaveBeenCalled();
   });
 
   it('starts BindingFlow.startTargeted for a sprite', async () => {
     const actor = makeActor();
     await makeHandler(actor).handleActionClick({}, 'bind|sprite');
-    expect(game.sr4.BindingFlow.startTargeted).toHaveBeenCalledWith(actor, 'sprite');
+    expect(api.current.summoning.bindTargeted).toHaveBeenCalledWith(actor, 'sprite');
     expect(game.tokenActionHud.update).toHaveBeenCalled();
   });
 
   it('passes the id segment through unmodified, whatever it is', async () => {
     const actor = makeActor();
     await makeHandler(actor).handleActionClick({}, 'bind|foo');
-    expect(game.sr4.BindingFlow.startTargeted).toHaveBeenCalledWith(actor, 'foo');
+    expect(api.current.summoning.bindTargeted).toHaveBeenCalledWith(actor, 'foo');
   });
 });
 
@@ -445,7 +384,7 @@ describe('matrixAttack', () => {
   it('starts CybercombatFlow for the actor and refreshes the HUD', async () => {
     const actor = makeActor();
     await makeHandler(actor).handleActionClick({}, 'matrixAttack|attack');
-    expect(game.sr4.CybercombatFlow.start).toHaveBeenCalledWith(actor);
+    expect(api.current.matrix.attack).toHaveBeenCalledWith(actor);
     expect(game.tokenActionHud.update).toHaveBeenCalled();
   });
 });
@@ -454,7 +393,7 @@ describe('jackOut', () => {
   it('calls CybercombatFlow.jackOut for the actor and refreshes the HUD', async () => {
     const actor = makeActor();
     await makeHandler(actor).handleActionClick({}, 'jackOut|jackOut');
-    expect(game.sr4.CybercombatFlow.jackOut).toHaveBeenCalledWith(actor);
+    expect(api.current.matrix.jackOut).toHaveBeenCalledWith(actor);
     expect(game.tokenActionHud.update).toHaveBeenCalled();
   });
 });
@@ -465,25 +404,25 @@ describe('jackOut', () => {
 
 describe('action roll category branching', () => {
   it('routes an uncategorised action to openActionDialog', async () => {
-    const action = { id: 'a1', name: 'Sprint', system: { rating1: 3, rating2: 2 } };
+    const action = { id: 'a1', type: 'Action', name: 'Sprint', system: { rating1: 3, rating2: 2 } };
     const actor = makeActor();
     actor.items.get = vi.fn(() => action);
 
     await makeHandler(actor).handleActionClick({}, 'action|a1');
 
-    expect(game.sr4.dialogUtility.openActionDialog).toHaveBeenCalledWith(actor, 'Sprint', 5);
-    expect(game.sr4.dialogUtility.openMatrixActionDialog).not.toHaveBeenCalled();
+    expect(api.current.rolls.action).toHaveBeenCalledWith(actor, 'Sprint', 5);
+    expect(api.current.rolls.matrixAction).not.toHaveBeenCalled();
   });
 
   it('routes a MATRIX-categorised action to openMatrixActionDialog', async () => {
-    const action = { id: 'a2', name: 'Data Search', system: { rating1: 4, rating2: 3, category: 'MATRIX' } };
+    const action = { id: 'a2', type: 'Action', name: 'Data Search', system: { rating1: 4, rating2: 3, category: 'MATRIX' } };
     const actor = makeActor();
     actor.items.get = vi.fn(() => action);
 
     await makeHandler(actor).handleActionClick({}, 'action|a2');
 
-    expect(game.sr4.dialogUtility.openMatrixActionDialog).toHaveBeenCalledWith(actor, 'Data Search', 7, 'MATRIX');
-    expect(game.sr4.dialogUtility.openActionDialog).not.toHaveBeenCalled();
+    expect(api.current.rolls.matrixAction).toHaveBeenCalledWith(actor, 'Data Search', 7, 'MATRIX');
+    expect(api.current.rolls.action).not.toHaveBeenCalled();
   });
 });
 
@@ -495,7 +434,7 @@ describe('controlMode', () => {
   it('persists the selected mode and refreshes the HUD', async () => {
     const actor = makeActor();
     await makeHandler(actor).handleActionClick({}, 'controlMode|jumped');
-    expect(actor.update).toHaveBeenCalledWith({ 'system.controlMode': 'jumped' });
+    expect(api.current.actors.setControlMode).toHaveBeenCalledWith(actor, 'jumped');
     expect(game.tokenActionHud.update).toHaveBeenCalled();
   });
 });
@@ -504,7 +443,7 @@ describe('droneAction', () => {
   it('opens the drone roll dialog for the given action', async () => {
     const actor = makeActor();
     await makeHandler(actor).handleActionClick({}, 'droneAction|perception');
-    expect(game.sr4.rigging.openDroneRollDialog).toHaveBeenCalledWith(actor, 'perception');
+    expect(api.current.rigging.openDroneRoll).toHaveBeenCalledWith(actor, 'perception');
   });
 });
 
@@ -517,22 +456,20 @@ describe('vehicle weapon roll', () => {
 
     await makeHandler(actor).handleActionClick({}, 'weapon|w1');
 
-    expect(game.sr4.rigging.openDroneAttackDialog).toHaveBeenCalledWith(actor, weapon);
-    expect(game.sr4.dialogUtility.handleAttackRoll).not.toHaveBeenCalled();
+    expect(api.current.rigging.openDroneAttack).toHaveBeenCalledWith(actor, weapon);
+    expect(api.current.combat.attack).not.toHaveBeenCalled();
   });
 
   it('keeps the skill-based attack flow for characters', async () => {
     const weapon = { id: 'w1', name: 'Pistol', system: { attackSkill: 'pistols' } };
-    const skill = { name: 'Pistols' };
     const actor = makeActor();
     actor.type = 'character';
     actor.items.get = vi.fn(() => weapon);
-    actor.findByAttackSkill = vi.fn(() => skill);
 
     await makeHandler(actor).handleActionClick({}, 'weapon|w1');
 
-    expect(game.sr4.dialogUtility.handleAttackRoll).toHaveBeenCalledWith(actor, 'Pistols', weapon);
-    expect(game.sr4.rigging.openDroneAttackDialog).not.toHaveBeenCalled();
+    expect(api.current.combat.attack).toHaveBeenCalledWith(actor, weapon);
+    expect(api.current.rigging.openDroneAttack).not.toHaveBeenCalled();
   });
 });
 
@@ -544,8 +481,8 @@ describe('linkedActor', () => {
 
     await makeHandler(actor).handleActionClick({}, 'linkedActor|Actor.spirit1');
 
-    expect(game.sr4.BindingFlow.start).toHaveBeenCalledWith(actor, target);
-    expect(game.sr4.linkedActors.confirmAndUnlink).not.toHaveBeenCalled();
+    expect(api.current.summoning.bind).toHaveBeenCalledWith(actor, target);
+    expect(api.current.linkedActors.confirmAndUnlink).not.toHaveBeenCalled();
     expect(game.tokenActionHud.update).toHaveBeenCalled();
   });
 
@@ -555,8 +492,8 @@ describe('linkedActor', () => {
 
     await makeHandler(makeActor()).handleActionClick({ ctrlKey: true }, 'linkedActor|Actor.spirit1');
 
-    expect(game.sr4.linkedActors.confirmAndUnlink).toHaveBeenCalledWith(target);
-    expect(game.sr4.BindingFlow.start).not.toHaveBeenCalled();
+    expect(api.current.linkedActors.confirmAndUnlink).toHaveBeenCalledWith(target);
+    expect(api.current.summoning.bind).not.toHaveBeenCalled();
   });
 
   it('ignores a right-click so binding never starts by accident', async () => {
@@ -566,7 +503,7 @@ describe('linkedActor', () => {
     await handler.handleActionClick({}, 'linkedActor|Actor.spirit1');
 
     expect(fromUuid).not.toHaveBeenCalled();
-    expect(game.sr4.BindingFlow.start).not.toHaveBeenCalled();
+    expect(api.current.summoning.bind).not.toHaveBeenCalled();
   });
 
   it('warns when the linked actor no longer exists', async () => {
@@ -575,7 +512,7 @@ describe('linkedActor', () => {
     await makeHandler(makeActor()).handleActionClick({}, 'linkedActor|Actor.gone');
 
     expect(ui.notifications.warn).toHaveBeenCalledWith('sr4.ui.linkedActorNotFound');
-    expect(game.sr4.BindingFlow.start).not.toHaveBeenCalled();
+    expect(api.current.summoning.bind).not.toHaveBeenCalled();
   });
 });
 
@@ -588,13 +525,13 @@ describe('unlink', () => {
     await makeHandler(makeActor()).handleActionClick({}, 'unlink|Actor.spirit1');
 
     expect(fromUuid).toHaveBeenCalledWith('Actor.spirit1');
-    expect(game.sr4.linkedActors.confirmAndUnlink).toHaveBeenCalledWith(linked);
+    expect(api.current.linkedActors.confirmAndUnlink).toHaveBeenCalledWith(linked);
     expect(game.tokenActionHud.update).toHaveBeenCalled();
   });
 
   it('keeps the HUD as it is when the confirmation is declined', async () => {
     fromUuid.mockResolvedValueOnce({ uuid: 'Actor.spirit1' });
-    game.sr4.linkedActors.confirmAndUnlink.mockResolvedValueOnce(false);
+    api.current.linkedActors.confirmAndUnlink.mockResolvedValueOnce(false);
     game.tokenActionHud.update.mockClear();
 
     await makeHandler(makeActor()).handleActionClick({}, 'unlink|Actor.spirit1');
@@ -604,12 +541,12 @@ describe('unlink', () => {
 
   it('warns when the linked actor no longer exists', async () => {
     fromUuid.mockResolvedValueOnce(null);
-    game.sr4.linkedActors.confirmAndUnlink.mockClear();
+    api.current.linkedActors.confirmAndUnlink.mockClear();
 
     await makeHandler(makeActor()).handleActionClick({}, 'unlink|Actor.gone');
 
     expect(ui.notifications.warn).toHaveBeenCalledWith('sr4.ui.linkedActorNotFound');
-    expect(game.sr4.linkedActors.confirmAndUnlink).not.toHaveBeenCalled();
+    expect(api.current.linkedActors.confirmAndUnlink).not.toHaveBeenCalled();
   });
 });
 
@@ -622,14 +559,14 @@ describe('skill', () => {
     const actor = makeActor();
     actor.items.get = vi.fn(() => ({ id: 's1', name: 'Pistols' }));
     await makeHandler(actor).handleActionClick({}, 'skill|s1');
-    expect(game.sr4.dialogUtility.handleSkillRoll).toHaveBeenCalledWith(actor, 'Pistols');
+    expect(api.current.rolls.skill).toHaveBeenCalledWith(actor, 'Pistols');
   });
 
   it('does nothing when the skill is not found', async () => {
     const actor = makeActor();
     actor.items.get = vi.fn(() => undefined);
     await makeHandler(actor).handleActionClick({}, 'skill|gone');
-    expect(game.sr4.dialogUtility.handleSkillRoll).not.toHaveBeenCalled();
+    expect(api.current.rolls.skill).not.toHaveBeenCalled();
   });
 });
 
@@ -639,21 +576,21 @@ describe('spell', () => {
     const actor = makeActor();
     actor.items.get = vi.fn(() => spell);
     await makeHandler(actor).handleActionClick({}, 'spell|sp1');
-    expect(game.sr4.SpellcastingFlow.start).toHaveBeenCalledWith(actor, spell);
+    expect(api.current.magic.castSpell).toHaveBeenCalledWith(actor, spell);
   });
 
   it('does nothing when the spell is not found', async () => {
     const actor = makeActor();
     actor.items.get = vi.fn(() => undefined);
     await makeHandler(actor).handleActionClick({}, 'spell|gone');
-    expect(game.sr4.SpellcastingFlow.start).not.toHaveBeenCalled();
+    expect(api.current.magic.castSpell).not.toHaveBeenCalled();
   });
 });
 
 describe('freeRoll', () => {
   it('opens the free roll dialog', async () => {
     await makeHandler(makeActor()).handleActionClick({}, 'freeRoll|free-roll');
-    expect(game.sr4.dialogUtility.handleFreeRoll).toHaveBeenCalled();
+    expect(api.current.rolls.free).toHaveBeenCalled();
   });
 });
 
@@ -661,7 +598,7 @@ describe('edgeRoll', () => {
   it('doubles the Edge attribute for a double edge roll', async () => {
     const actor = makeActor({ maxEdge: 5 });
     await makeHandler(actor).handleActionClick({}, 'edgeRoll|double');
-    expect(game.sr4.dialogUtility.openActionDialog).toHaveBeenCalledWith(actor, 'sr4.hud.edge.double', 10);
+    expect(api.current.rolls.action).toHaveBeenCalledWith(actor, 'sr4.hud.edge.double', 10);
   });
 });
 
@@ -669,7 +606,7 @@ describe('edge|<unknown>', () => {
   it('does not update the actor', async () => {
     const actor = makeActor();
     await makeHandler(actor).handleActionClick({}, 'edge|bogus');
-    expect(actor.update).not.toHaveBeenCalled();
+    expect(api.current.actors.adjustEdge).not.toHaveBeenCalled();
   });
 });
 
@@ -686,12 +623,12 @@ describe('soak modes', () => {
   ])('rolls %s soak with the matching pool', async (mode, label, dice) => {
     const actor = makeActor({ body: 4, armor: { ballistic: 5, impact: 2 }, attrs: { WILLPOWER: 3 } });
     await makeHandler(actor).handleActionClick({}, `soak|${mode}`);
-    expect(game.sr4.dialogUtility.openActionDialog).toHaveBeenCalledWith(actor, label, dice);
+    expect(api.current.rolls.action).toHaveBeenCalledWith(actor, label, dice);
   });
 
   it('does nothing for an unknown soak mode', async () => {
     await makeHandler(makeActor()).handleActionClick({}, 'soak|bogus');
-    expect(game.sr4.dialogUtility.openActionDialog).not.toHaveBeenCalled();
+    expect(api.current.rolls.action).not.toHaveBeenCalled();
   });
 });
 
@@ -705,7 +642,7 @@ describe('autosoft', () => {
     actor.system.pilot = 3;
     actor.items.get = vi.fn(() => ({ id: 'a1', name: 'Clearsight', system: { rating: 2 } }));
     await makeHandler(actor).handleActionClick({}, 'autosoft|a1');
-    expect(game.sr4.dialogUtility.openActionDialog)
+    expect(api.current.rolls.action)
       .toHaveBeenCalledWith(actor, 'sr4.vehicle.autonomous: Clearsight', 5);
   });
 
@@ -713,7 +650,7 @@ describe('autosoft', () => {
     const actor = makeActor();
     actor.items.get = vi.fn(() => ({ id: 'a1', name: 'Clearsight', system: {} }));
     await makeHandler(actor).handleActionClick({}, 'autosoft|a1');
-    expect(game.sr4.dialogUtility.openActionDialog)
+    expect(api.current.rolls.action)
       .toHaveBeenCalledWith(actor, 'sr4.vehicle.autonomous: Clearsight', 0);
   });
 
@@ -721,7 +658,7 @@ describe('autosoft', () => {
     const actor = makeActor();
     actor.items.get = vi.fn(() => undefined);
     await makeHandler(actor).handleActionClick({}, 'autosoft|gone');
-    expect(game.sr4.dialogUtility.openActionDialog).not.toHaveBeenCalled();
+    expect(api.current.rolls.action).not.toHaveBeenCalled();
   });
 });
 
@@ -735,8 +672,6 @@ describe('monitor-deal', () => {
   function makeMonitorActor() {
     const actor = makeActor();
     actor.system.conditionMonitor = { physical: { value: 2, max: 10 } };
-    actor.dealMonitorDamage = vi.fn().mockResolvedValue(undefined);
-    actor.resetMonitor = vi.fn().mockResolvedValue(undefined);
     return actor;
   }
 
@@ -758,21 +693,21 @@ describe('monitor-deal', () => {
     const actor = makeMonitorActor();
     const config = await openDialog(actor);
     await config.buttons.find(b => b.action === 'deal').callback({}, buttonWithInput('3'));
-    expect(actor.dealMonitorDamage).toHaveBeenCalledWith('physical', 3);
+    expect(api.current.actors.dealDamage).toHaveBeenCalledWith(actor, 'physical', 3);
   });
 
   it.each([['-2'], ['abc'], ['']])('clamps the invalid input %j to 0 damage', async (input) => {
     const actor = makeMonitorActor();
     const config = await openDialog(actor);
     await config.buttons.find(b => b.action === 'deal').callback({}, buttonWithInput(input));
-    expect(actor.dealMonitorDamage).toHaveBeenCalledWith('physical', 0);
+    expect(api.current.actors.dealDamage).toHaveBeenCalledWith(actor, 'physical', 0);
   });
 
   it('resets the track via the reset button', async () => {
     const actor = makeMonitorActor();
     const config = await openDialog(actor);
     await config.buttons.find(b => b.action === 'reset').callback();
-    expect(actor.resetMonitor).toHaveBeenCalledWith('physical');
+    expect(api.current.actors.resetMonitor).toHaveBeenCalledWith(actor, 'physical');
   });
 
   it('opens no dialog for a track the actor does not have', async () => {
@@ -788,21 +723,19 @@ describe('monitor-deal', () => {
 describe('effects', () => {
   it('toggles an actor effect and refreshes the HUD', async () => {
     const actor = makeActor();
-    actor.toggleEffect = vi.fn().mockResolvedValue(undefined);
     await makeHandler(actor).handleActionClick({}, 'effectToggle|e1');
-    expect(actor.toggleEffect).toHaveBeenCalledWith('e1');
+    expect(api.current.effects.toggle).toHaveBeenCalledWith(actor, 'e1');
     expect(game.tokenActionHud.update).toHaveBeenCalled();
   });
 
   it('Ctrl+Click deletes the effect instead of toggling it', async () => {
     const effect = { delete: vi.fn().mockResolvedValue(undefined) };
     const actor = makeActor();
-    actor.toggleEffect = vi.fn();
     actor.effects = { get: vi.fn(() => effect) };
     await makeHandler(actor).handleActionClick({ ctrlKey: true }, 'effectToggle|e1');
     expect(actor.effects.get).toHaveBeenCalledWith('e1');
     expect(effect.delete).toHaveBeenCalled();
-    expect(actor.toggleEffect).not.toHaveBeenCalled();
+    expect(api.current.effects.toggle).not.toHaveBeenCalled();
     expect(game.tokenActionHud.update).toHaveBeenCalled();
   });
 
@@ -814,9 +747,8 @@ describe('effects', () => {
 
   it('applies an effect template and refreshes the HUD', async () => {
     const actor = makeActor();
-    actor.applyEffectTemplate = vi.fn().mockResolvedValue(undefined);
     await makeHandler(actor).handleActionClick({}, 'effectTemplate|blind');
-    expect(actor.applyEffectTemplate).toHaveBeenCalledWith('blind');
+    expect(api.current.effects.applyTemplate).toHaveBeenCalledWith(actor, 'blind');
     expect(game.tokenActionHud.update).toHaveBeenCalled();
   });
 });
@@ -829,16 +761,16 @@ describe('summon', () => {
   it.each([['spirit'], ['sprite']])('starts the summoning flow for a %s', async (entity) => {
     const actor = makeActor();
     await makeHandler(actor).handleActionClick({}, `summon|${entity}`);
-    expect(game.sr4.SummoningFlow.start).toHaveBeenCalledWith(actor, entity);
-    expect(game.sr4.SummoningFlow.startWatcher).not.toHaveBeenCalled();
+    expect(api.current.summoning.summon).toHaveBeenCalledWith(actor, entity);
+    expect(api.current.summoning.summonWatcher).not.toHaveBeenCalled();
     expect(game.tokenActionHud.update).toHaveBeenCalled();
   });
 
   it('starts the watcher flow for a watcher', async () => {
     const actor = makeActor();
     await makeHandler(actor).handleActionClick({}, 'summon|watcher');
-    expect(game.sr4.SummoningFlow.startWatcher).toHaveBeenCalledWith(actor);
-    expect(game.sr4.SummoningFlow.start).not.toHaveBeenCalled();
+    expect(api.current.summoning.summonWatcher).toHaveBeenCalledWith(actor);
+    expect(api.current.summoning.summon).not.toHaveBeenCalled();
   });
 });
 
@@ -846,7 +778,7 @@ describe('threading', () => {
   it('starts the threading flow and refreshes the HUD', async () => {
     const actor = makeActor();
     await makeHandler(actor).handleActionClick({}, 'threading|thread');
-    expect(game.sr4.ThreadingFlow.start).toHaveBeenCalledWith(actor);
+    expect(api.current.resonance.thread).toHaveBeenCalledWith(actor);
     expect(game.tokenActionHud.update).toHaveBeenCalled();
   });
 });
@@ -865,11 +797,11 @@ describe('weapon without attack skill', () => {
     const actor = makeActor();
     actor.type = 'character';
     actor.items.get = vi.fn(() => ({ id: 'w1', name: 'Bow', system: { attackSkill: 'archery' } }));
-    actor.findByAttackSkill = vi.fn(() => undefined);
+    api.current.combat.attack.mockResolvedValueOnce(false);
 
     await makeHandler(actor).handleActionClick({}, 'weapon|w1');
 
     expect(ui.notifications.warn).toHaveBeenCalledWith('sr4.hud.weapons.noAttackSkill Bow');
-    expect(game.sr4.dialogUtility.handleAttackRoll).not.toHaveBeenCalled();
+    expect(api.current.combat.attack).toHaveBeenCalled();
   });
 });

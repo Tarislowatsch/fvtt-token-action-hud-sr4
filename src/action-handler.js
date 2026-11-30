@@ -3,12 +3,14 @@
  */
 
 import {
+  api,
   loc,
   plural,
+  attributeValue,
   doubleEdgePool,
-  soakPools,
+  soakPool,
   attributeTestPool,
-  autosoftPool,
+  poolBreakdown,
   findActiveCombatant,
   actionCategories,
 } from './utils.js';
@@ -18,10 +20,16 @@ import {
   SPELL_CATEGORIES,
   ATTRIBUTE_KEYS,
   ATTRIBUTE_TESTS,
-  CONTROL_MODES,
   DRONE_ACTIONS,
   SOAK_MODES,
 } from './constants.js';
+
+const MATRIX_CATEGORY = 'MATRIX';
+
+/** Skill category in upper case; older system versions stored it in lower case. */
+const skillCategoryOf = skill => api().items.skill(skill).category.toUpperCase();
+
+const isEquipped = item => api().items.info(item).equipped === true;
 
 const CONTROL_MODE_ICONS = {
   autonomous: 'icons/svg/mystery-man.svg',
@@ -66,13 +74,13 @@ const L = 'sr4.hud.links';
 const LINK_PLACEMENT = {
   spirit: {
     parent: 'magic', group: 'magic-spirits', countField: 'services', unit: `${L}.services`,
-    available: actor => !!actor.getAttribute('MAGIC'),
+    available: actor => !!attributeValue(actor, 'MAGIC'),
     bound:   { status: `${L}.bound`,   hint: `${L}.rebindHint` },
     unbound: { status: `${L}.unbound`, hint: `${L}.bindHint` },
   },
   sprite: {
     parent: 'matrix', group: 'matrix-sprites', countField: 'tasks', unit: `${L}.tasks`,
-    available: actor => actor.system.technomancy?.technomancer === true,
+    available: actor => api().actors.status(actor).technomancer,
     bound:   { status: `${L}.registered`,   hint: `${L}.reregisterHint` },
     unbound: { status: `${L}.unregistered`, hint: `${L}.registerHint` },
   },
@@ -111,8 +119,8 @@ export function createActionHandler(coreModule) {
       }
 
       this.#buildBasics(actor);
-      this.#buildSkills(actor, 'active',    ACTIVE_SKILL_CATEGORIES,    'active-skills',    s => s.system.category ?? 'misc');
-      this.#buildSkills(actor, 'knowledge', KNOWLEDGE_SKILL_CATEGORIES, 'knowledge-skills', s => s.system.category ?? 'misc');
+      this.#buildSkills(actor, 'active',    ACTIVE_SKILL_CATEGORIES,    'active-skills',    skillCategoryOf);
+      this.#buildSkills(actor, 'knowledge', KNOWLEDGE_SKILL_CATEGORIES, 'knowledge-skills', skillCategoryOf);
       this.#buildWeapons(actor);
       this.#buildMagic(actor);
       this.#buildMatrix(actor);
@@ -135,10 +143,10 @@ export function createActionHandler(coreModule) {
     #equipAction(item, equippedIcon) {
       return {
         id:           `equip-${item.id}`,
-        name:         `${item.system.equipped ? '✦' : '○'} ${item.name}`,
-        img:          item.system.equipped ? equippedIcon : 'icons/svg/item-bag.svg',
+        name:         `${isEquipped(item) ? '✦' : '○'} ${item.name}`,
+        img:          isEquipped(item) ? equippedIcon : 'icons/svg/item-bag.svg',
         encodedValue: `equip|${item.id}`,
-        cssClass:     item.system.equipped ? 'active' : '',
+        cssClass:     isEquipped(item) ? 'active' : '',
         tooltip:      `${loc('sr4.hud.weapons.equip')}: ${item.name}`,
       };
     }
@@ -164,17 +172,13 @@ export function createActionHandler(coreModule) {
       }
     }
 
-    #matrixCategoryValue() {
-      return game.sr4?.ActionCategory?.MATRIX ?? 'MATRIX';
-    }
-
     #actionButton(a) {
       return {
         id:           a.id,
         name:         a.name,
         img:          a.img,
         encodedValue: `action|${a.id}`,
-        tooltip:      `${a.name} · ${a.system.actionType ?? ''}`,
+        tooltip:      `${a.name} · ${api().items.action(a).actionType}`,
       };
     }
 
@@ -183,12 +187,10 @@ export function createActionHandler(coreModule) {
     // -----------------------------------------------------------------------
 
     #buildLinks(actor) {
-      const api = game.sr4?.linkedActors;
-      if (!api) return;
+      const { linkedActors, actors } = api();
 
-      const ownerField = api.OWNER_LINK_FIELDS[actor.type];
-      if (ownerField) {
-        if (!SELF_UNLINKABLE.has(actor.type) || !actor.isOwner || !actor.system?.[ownerField]) return;
+      if (linkedActors.ownerLinkField(actor.type)) {
+        if (!SELF_UNLINKABLE.has(actor.type) || !actor.isOwner || !actors.status(actor).linkedToOwner) return;
         this.#addToGroup([{
           id:           'unlink-self',
           name:         loc('sr4.hud.links.removeFromOwner'),
@@ -199,7 +201,7 @@ export function createActionHandler(coreModule) {
         return;
       }
 
-      const owned = api.findLinkedActors(actor.uuid).filter(l => l.isOwner);
+      const owned = linkedActors.find(actor.uuid).filter(l => l.isOwner);
       for (const [type, placement] of Object.entries(LINK_PLACEMENT)) {
         if (!placement.available(actor)) continue;
         const actions = owned.filter(l => l.type === type).map(l => this.#linkedActorAction(l, placement));
@@ -213,9 +215,10 @@ export function createActionHandler(coreModule) {
      * Status and services sit in info1/info2 so long names do not push them out of view.
      */
     #linkedActorAction(linked, placement) {
-      const bound = linked.system?.bound === true;
+      const bond = api().actors.status(linked).bond;
+      const bound = bond?.bound === true;
       const state = bound ? placement.bound : placement.unbound;
-      const count = linked.system?.[placement.countField] ?? 0;
+      const count = bond?.[placement.countField] ?? 0;
 
       return {
         id:           `linked-${linked.id}`,
@@ -234,30 +237,30 @@ export function createActionHandler(coreModule) {
     // -----------------------------------------------------------------------
 
     async #buildVehicle(actor) {
-      const sys = actor.system;
+      const stats = api().actors.vehicle(actor);
 
-      this.#buildControlModes(actor);
+      this.#buildControlModes(stats);
       await this.#buildDroneActions(actor);
 
       const statActions = [
-        { id: 'veh-body',     name: `${loc('sr4.vehicle.body')} (${sys.body ?? 0})`,       encodedValue: 'freeRoll|free-roll', img: 'icons/svg/shield.svg' },
-        { id: 'veh-pilot',    name: `${loc('sr4.vehicle.pilot')} (${sys.pilot ?? 0})`,      encodedValue: 'freeRoll|free-roll', img: 'icons/svg/d20.svg' },
-        { id: 'veh-armor',    name: `${loc('sr4.vehicle.armor')} (${sys.armor ?? 0})`,      encodedValue: 'freeRoll|free-roll', img: 'icons/svg/shield.svg' },
-        { id: 'veh-sensor',   name: `${loc('sr4.vehicle.sensor')} (${sys.sensor ?? 0})`,    encodedValue: 'freeRoll|free-roll', img: 'icons/svg/d20.svg' },
-        { id: 'veh-handling', name: `${loc('sr4.vehicle.handling')} (${sys.handling ?? 0})`,encodedValue: 'freeRoll|free-roll', img: 'icons/svg/d20.svg' },
+        { id: 'veh-body',     name: `${loc('sr4.vehicle.body')} (${stats.body})`,       encodedValue: 'freeRoll|free-roll', img: 'icons/svg/shield.svg' },
+        { id: 'veh-pilot',    name: `${loc('sr4.vehicle.pilot')} (${stats.pilot})`,      encodedValue: 'freeRoll|free-roll', img: 'icons/svg/d20.svg' },
+        { id: 'veh-armor',    name: `${loc('sr4.vehicle.armor')} (${stats.armor})`,      encodedValue: 'freeRoll|free-roll', img: 'icons/svg/shield.svg' },
+        { id: 'veh-sensor',   name: `${loc('sr4.vehicle.sensor')} (${stats.sensor})`,    encodedValue: 'freeRoll|free-roll', img: 'icons/svg/d20.svg' },
+        { id: 'veh-handling', name: `${loc('sr4.vehicle.handling')} (${stats.handling})`,encodedValue: 'freeRoll|free-roll', img: 'icons/svg/d20.svg' },
       ];
       this.#addToGroup(statActions, 'basics', 'basics-improvise');
 
       const autosoftActions = actor.items
         .filter(i => i.type === 'Autosoft')
         .map(a => {
-          const { pilot, rating, total } = autosoftPool(actor, a);
+          const pool = api().rolls.pools.autosoft(actor, a);
           return {
             id:           a.id,
-            name:         `${a.name} (${total})`,
+            name:         `${a.name} (${pool.total})`,
             img:          a.img ?? 'icons/svg/d20.svg',
             encodedValue: `autosoft|${a.id}`,
-            tooltip:      `${loc('sr4.vehicle.autonomous')}: ${loc('sr4.vehicle.pilot')} ${pilot} + ${loc('sr4.hud.rating')} ${rating}`,
+            tooltip:      `${loc('sr4.vehicle.autonomous')}: ${poolBreakdown(pool)}`,
           };
         });
       if (autosoftActions.length) {
@@ -269,17 +272,13 @@ export function createActionHandler(coreModule) {
       this.#buildEffects(actor);
     }
 
-    #buildControlModes(actor) {
-      const current = actor.system.controlMode ?? 'autonomous';
-      const apiModes = Object.values(game.sr4?.rigging?.ControlModes ?? {});
-      const modes = apiModes.length ? apiModes : CONTROL_MODES;
-
-      const actions = modes.map(mode => ({
+    #buildControlModes({ controlMode }) {
+      const actions = api().rigging.CONTROL_MODES.map(mode => ({
         id:           `mode-${mode}`,
         name:         loc(`sr4.vehicle.controlModes.${mode}`),
         img:          CONTROL_MODE_ICONS[mode] ?? 'icons/svg/d20-grey.svg',
         encodedValue: `controlMode|${mode}`,
-        cssClass:     mode === current ? 'active' : '',
+        cssClass:     mode === controlMode ? 'active' : '',
         tooltip:      loc('sr4.hud.vehicle.modeTooltip'),
       }));
 
@@ -287,18 +286,13 @@ export function createActionHandler(coreModule) {
     }
 
     async #buildDroneActions(actor) {
-      const rigging = game.sr4?.rigging;
-      if (!rigging) return;
+      const pools = await Promise.all(DRONE_ACTIONS.map(action => api().rigging.dronePool(actor, action)));
 
-      const rigger = await rigging.resolveRigger(actor);
-      const stored = actor.system.controlMode ?? 'autonomous';
-      const mode = stored !== 'autonomous' && !rigger ? 'autonomous' : stored;
-
-      const actions = DRONE_ACTIONS.map(action => {
-        const { pool } = rigging.resolveDronePool(actor, rigger, mode, action);
+      const actions = DRONE_ACTIONS.map((action, i) => {
+        const { total, mode } = pools[i];
         return {
           id:           `drone-${action}`,
-          name:         `${loc(`sr4.vehicle.actions.${action}`)} (${pool})`,
+          name:         `${loc(`sr4.vehicle.actions.${action}`)} (${total})`,
           img:          DRONE_ACTION_ICONS[action] ?? 'icons/svg/d20.svg',
           encodedValue: `droneAction|${action}`,
           tooltip:      `${loc(`sr4.vehicle.actions.${action}`)} · ${loc(`sr4.vehicle.controlModes.${mode}`)}`,
@@ -309,11 +303,11 @@ export function createActionHandler(coreModule) {
     }
 
     #buildVehicleMonitor(actor) {
-      const cm = actor.system?.conditionMonitor;
-      if (!cm?.physical) return;
+      const physical = api().actors.status(actor).monitors.physical;
+      if (!physical) return;
       this.#addToGroup([{
         id:           'physical',
-        name:         `${loc('sr4.hud.monitor.physical')}: ${cm.physical.value}/${cm.physical.max}`,
+        name:         `${loc('sr4.hud.monitor.physical')}: ${physical.value}/${physical.max}`,
         img:          'icons/svg/regen.svg',
         encodedValue: 'monitor-deal|physical',
       }], 'monitor', 'monitor-list');
@@ -328,7 +322,7 @@ export function createActionHandler(coreModule) {
       this.#buildFreeRoll();
       this.#buildEdge(actor);
       this.#buildItemActionsEffects(actor, 'CritterPower', 'powers');
-      this.#buildSkills(actor, 'active', ACTIVE_SKILL_CATEGORIES, 'active-skills', s => s.system.category ?? 'misc');
+      this.#buildSkills(actor, 'active', ACTIVE_SKILL_CATEGORIES, 'active-skills', skillCategoryOf);
       this.#buildMonitor(actor);
       this.#buildEffects(actor);
     }
@@ -348,7 +342,7 @@ export function createActionHandler(coreModule) {
         name:         item.name,
         img:          item.img ?? 'icons/svg/aura.svg',
         encodedValue: `itemSheet|${item.id}`,
-        tooltip:      item.system.description ?? item.name,
+        tooltip:      api().items.info(item).description || item.name,
       }));
 
       this.#addToGroup(itemActions, groupPrefix, `${groupPrefix}-list`);
@@ -357,10 +351,11 @@ export function createActionHandler(coreModule) {
 
     #collectLinkedActionsAndEffects(actor, items) {
       const actionsByLinkedId = new Map();
-      for (const a of actor.items.filter(i => i.type === 'Action' && i.system.linkedItemId)) {
-        const list = actionsByLinkedId.get(a.system.linkedItemId);
+      for (const a of actor.items.filter(i => api().items.action(i)?.linkedItemId)) {
+        const linkedItemId = api().items.action(a).linkedItemId;
+        const list = actionsByLinkedId.get(linkedItemId);
         if (list) list.push(a);
-        else actionsByLinkedId.set(a.system.linkedItemId, [a]);
+        else actionsByLinkedId.set(linkedItemId, [a]);
       }
 
       const linkedActions = [];
@@ -405,16 +400,14 @@ export function createActionHandler(coreModule) {
     }
 
     #buildRealms(actor) {
-      const api = game.sr4?.initiative;
-      if (!api) return;
-
-      const realms = api.getAvailableRealms(actor);
+      const { initiative, actors } = api();
+      const realms = initiative.availableRealms(actor);
       if (realms.length < 2) return;
 
-      const combatant = findActiveCombatant(actor, this.token);
+      const combatant = findActiveCombatant(actor);
       const current = combatant
-        ? api.getCombatantRealm(combatant)
-        : (actor.system.realm ?? 'physical');
+        ? initiative.combatantRealm(combatant)
+        : actors.status(actor).realm;
 
       const actions = realms.map(realm => ({
         id:           `realm-${realm}`,
@@ -437,7 +430,7 @@ export function createActionHandler(coreModule) {
         tooltip:
           `${loc('sr4.hud.improvisedRoll')} ` +
           `${loc(`sr4.stats.${attr}`)} ` +
-          `${actor.getAttribute(attr)} - 1`,
+          `${attributeValue(actor, attr)} - 1`,
       }));
 
       this.#addToGroup(actions, 'basics', 'basics-improvise');
@@ -454,26 +447,15 @@ export function createActionHandler(coreModule) {
     }
 
     #buildSoak(actor) {
-      const { body, will, ballistic, impact, pools } = soakPools(actor);
-      // The label already names the parts ("BOD + Impact Armor"), the tooltip adds their values.
-      const parts = {
-        'willpower':      [will],
-        'body':           [body],
-        'body-impact':    [body, impact],
-        'body-ballistic': [body, ballistic],
-      };
-
+      // The tooltip lists the parts the system counts, incl. soak bonuses.
       const soakActions = SOAK_MODES.map(({ mode, label }) => {
-        const pool = pools[mode];
-        const breakdown = parts[mode].length > 1
-          ? `${parts[mode].join(' + ')} = ${pool}`
-          : `${pool} ${loc('sr4.skills.dice')}`;
+        const pool = soakPool(actor, mode);
         return {
           id:           `soak-${mode}`,
-          name:         `${loc(label)} (${pool})`,
+          name:         `${loc(label)} (${pool.total})`,
           img:          'icons/svg/shield.svg',
           encodedValue: `soak|${mode}`,
-          tooltip:      `${loc(label)} · ${breakdown}`,
+          tooltip:      `${loc(label)} · ${poolBreakdown(pool)}`,
         };
       });
 
@@ -510,8 +492,9 @@ export function createActionHandler(coreModule) {
     }
 
     #buildEdge(actor) {
-      const current = actor.getAttribute('CURRENTEDGE');
-      const max     = actor.getAttribute('EDGE');
+      const edge = api().actors.status(actor).edge;
+      if (!edge) return;
+      const { current, max } = edge;
 
       this.#addToGroup([
         { id: 'edge-add',   name: `${loc('sr4.hud.edge.add')} (${current}/${max})`, img: 'icons/svg/upgrade.svg',   encodedValue: 'edge|add',   tooltip: loc('sr4.hud.edge.addTooltip')   },
@@ -526,13 +509,13 @@ export function createActionHandler(coreModule) {
 
     #buildSkills(actor, type, categories, parentId, categorize) {
       const skills = actor.items.filter(
-        i => i.type === 'Skill' && i.system.type === type && i.system.rating > 0
+        i => { const skill = api().items.skill(i); return skill?.type === type && skill.rating > 0; }
       );
       const prefix = type === 'active' ? 'skills' : 'knowledge';
 
       this.#buildByCategory(
         skills, categories, parentId,
-        category => `${prefix}-${category}`,
+        category => `${prefix}-${category.toLowerCase()}`,
         categorize,
         (a, b) => this.#skillName(a).localeCompare(this.#skillName(b)),
         skill => ({
@@ -546,23 +529,23 @@ export function createActionHandler(coreModule) {
     }
 
     #skillName(skill) {
-      return skill.system.label ? loc(skill.system.label) : skill.name;
+      const { label } = api().items.skill(skill);
+      return label ? loc(label) : skill.name;
     }
 
     #skillButtonLabel(skill, actor) {
-      const attrKey  = skill.system.attribute;
-      const attrVal  = actor.getAttribute(attrKey);
+      const { attribute: attrKey, rating } = api().items.skill(skill);
+      const attrVal  = attributeValue(actor, attrKey);
       return (
         `${this.#skillName(skill)} ` +
-        `(${skill.system.rating} ${loc('sr4.skills.rating')} + ` +
+        `(${rating} ${loc('sr4.skills.rating')} + ` +
         `${attrVal} ${loc(`sr4.attributeAbr.${attrKey?.toLowerCase()}`)})`
       );
     }
 
     #skillTooltip(skill) {
-      const attr    = loc(`sr4.attributeAbr.${skill.system.attribute?.toLowerCase()}`);
-      const rating  = skill.system.rating ?? '?';
-      const spec    = skill.system.specialization;
+      const { attribute, rating, specialization: spec } = api().items.skill(skill);
+      const attr    = loc(`sr4.attributeAbr.${attribute.toLowerCase()}`);
       const specStr = spec
         ? `(+2) ${loc('sr4.hud.specialization')} (${loc(spec)})`
         : '';
@@ -585,20 +568,19 @@ export function createActionHandler(coreModule) {
 
     /** One button per weapon: click rolls, Ctrl+Click toggles equip, Shift+Click reloads (ranged). */
     #weaponAction(w) {
-      const dmg   = w.system.effectiveDamage ?? w.system.damage ?? '?';
-      const ap    = w.system.effectiveAP ?? w.system.ap ?? '?';
+      const { damage: dmg, ap, ammo, equipped } = api().items.weapon(w);
       const stats = `${w.name} · ${loc('sr4.hud.weapons.damage')}: ${dmg} ${loc('sr4.hud.weapons.ap')}: ${ap}`;
 
-      const hasAmmo = w.type === 'Ranged Weapon' && w.system.maxAmmo > 0;
+      const hasAmmo = ammo !== null;
       const hints   = [loc('sr4.hud.weapons.equipHint')];
       if (hasAmmo) hints.push(loc('sr4.hud.weapons.reloadHint'));
 
       return {
         id:           w.id,
-        name:         hasAmmo ? `${w.name} (${w.system.currentAmmo}/${w.system.maxAmmo})` : w.name,
+        name:         hasAmmo ? `${w.name} (${ammo.current}/${ammo.max})` : w.name,
         img:          w.img,
         encodedValue: `weapon|${w.id}`,
-        cssClass:     w.system.equipped ? 'active' : '',
+        cssClass:     equipped ? 'active' : '',
         tooltip:      [stats, ...hints].join('<br>'),
       };
     }
@@ -608,14 +590,14 @@ export function createActionHandler(coreModule) {
     // -----------------------------------------------------------------------
 
     #buildMagic(actor) {
-      if (!actor.getAttribute('MAGIC')) return;
+      if (!attributeValue(actor, 'MAGIC')) return;
 
       const spells = actor.items.filter(i => i.type === 'Spell');
 
       this.#buildByCategory(
         spells, SPELL_CATEGORIES, 'magic',
         category => `spells-${category.toLowerCase()}`,
-        spell => spell.system.category,
+        spell => api().items.spell(spell).category,
         (a, b) => a.name.localeCompare(b.name),
         spell => ({
           id:           spell.id,
@@ -632,7 +614,7 @@ export function createActionHandler(coreModule) {
     }
 
     #spellTooltip(spell) {
-      const s = spell.system;
+      const s = api().items.spell(spell);
       const t = (key, val) => val ? loc(`sr4.spell.${key}.${val.toLowerCase()}`) : '?';
 
       const combatInfo = s.category === 'COMBAT'
@@ -654,7 +636,7 @@ export function createActionHandler(coreModule) {
     }
 
     #buildMatrix(actor) {
-      const programs = actor.items.filter(i => i.type === 'Program' && !i.system.complexform);
+      const programs = actor.items.filter(i => api().items.program(i)?.complexForm === false);
       if (programs.length) {
         const actions = programs
           .sort((a, b) => a.name.localeCompare(b.name))
@@ -663,7 +645,7 @@ export function createActionHandler(coreModule) {
             name:         p.name,
             img:          p.img ?? 'icons/svg/item-bag.svg',
             encodedValue: `itemSheet|${p.id}`,
-            tooltip:      p.system.description ?? p.name,
+            tooltip:      api().items.info(p).description || p.name,
           }));
 
         this.#addToGroup(actions, 'matrix', 'matrix-list');
@@ -671,19 +653,23 @@ export function createActionHandler(coreModule) {
       }
 
       const matrixCategoryActions = actor.items
-        .filter(i => i.type === 'Action' && !i.system.linkedItemId && i.system.category === this.#matrixCategoryValue())
+        .filter(i => {
+          const action = api().items.action(i);
+          return action && !action.linkedItemId && action.category === MATRIX_CATEGORY;
+        })
         .map(a => this.#actionButton(a));
       if (matrixCategoryActions.length) {
         this.#addToGroup(matrixCategoryActions, 'matrix', 'matrix-category-actions');
       }
 
-      const hasMatrixAccess = actor.system.technomancy?.technomancer === true ||
-        actor.items.some(i => i.type === 'Commlink' && i.system?.equipped);
+      const status = api().actors.status(actor);
+      const hasMatrixAccess = status.technomancer ||
+        actor.items.some(i => i.type === 'Commlink' && isEquipped(i));
       if (hasMatrixAccess) {
-        this.#addMatrixCombatActions(!!actor.system.matrix?.jammedBy);
+        this.#addMatrixCombatActions(status.jammed);
       }
 
-      if (!actor.system.technomancy?.technomancer) return;
+      if (!status.technomancer) return;
 
       this.#addToGroup(RESONANCE_ACTIONS.map(fixedAction), 'matrix', 'matrix-resonance');
     }
@@ -693,10 +679,10 @@ export function createActionHandler(coreModule) {
     // -----------------------------------------------------------------------
 
     #buildMonitor(actor) {
-      const cm = actor.system?.conditionMonitor;
-      if (!cm) return;
+      const cm = api().actors.status(actor).monitors;
+      const tracks = actor.type === 'device' ? ['matrix'] : ['physical', 'stun'];
 
-      const actions = ['physical', 'stun']
+      const actions = tracks
         .filter(track => cm[track])
         .map(track => ({
           id:           track,
@@ -705,24 +691,24 @@ export function createActionHandler(coreModule) {
           encodedValue: `monitor-deal|${track}`,
         }));
 
-      this.#addToGroup(actions, 'monitor', 'monitor-list');
+      if (actions.length) this.#addToGroup(actions, 'monitor', 'monitor-list');
     }
 
     #buildActions(actor) {
-      const items = actor.items.filter(i => i.type === 'Action' && !i.system.linkedItemId);
+      const items = actor.items.filter(i => { const action = api().items.action(i); return action && !action.linkedItemId; });
       if (!items.length) return;
 
       const categories = actionCategories();
 
       const uncategorized = items
-        .filter(a => !categories.includes(a.system.category))
+        .filter(a => !categories.includes(api().items.action(a).category))
         .map(a => this.#actionButton(a));
       if (uncategorized.length) this.#addToGroup(uncategorized, 'actions', 'actions-list');
 
       this.#buildByCategory(
         items, categories, 'actions',
         category => `actions-category-${category.toLowerCase()}`,
-        a => a.system.category,
+        a => api().items.action(a).category,
         (a, b) => a.name.localeCompare(b.name),
         a => this.#actionButton(a)
       );
@@ -733,7 +719,7 @@ export function createActionHandler(coreModule) {
     // -----------------------------------------------------------------------
 
     #buildEffects(actor) {
-      const templates = game.sr4?.effects?.getAllEffectTemplates?.() ?? [];
+      const templates = api().effects.templates();
       const templateActions = templates.map(({ key, name, img, changes, duration }) => ({
         id:           `effect-${key}-add`,
         name,

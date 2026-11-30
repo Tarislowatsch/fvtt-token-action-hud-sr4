@@ -1,15 +1,20 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useFakeSystemApi } from './helpers/fake-system-api.mjs';
+import { hudApiStubs } from './helpers/hud-api.mjs';
 import {
+  attributeValue,
   doubleEdgePool,
-  soakPools,
+  soakPool,
   attributeTestPool,
-  autosoftPool,
+  poolBreakdown,
   findActiveCombatant,
   actionCategories,
 } from '../src/utils.js';
 
+const api = useFakeSystemApi(() => hudApiStubs());
+
 function makeActor({ id = 'a1', attrs = {}, system = {} } = {}) {
-  return { id, system, getAttribute: key => attrs[key] ?? 0 };
+  return { id, uuid: `Actor.${id}`, system, getAttribute: key => attrs[key] ?? 0 };
 }
 
 describe('dice pools', () => {
@@ -17,17 +22,25 @@ describe('dice pools', () => {
     expect(doubleEdgePool(makeActor({ attrs: { EDGE: 4 } }))).toBe(8);
   });
 
-  it('adds armor to Body for the soak pools', () => {
-    const actor = makeActor({ attrs: { BODY: 4, WILLPOWER: 3 }, system: { armor: { ballistic: 6, impact: 2 } } });
-    expect(soakPools(actor)).toEqual({
-      body: 4, will: 3, ballistic: 6, impact: 2,
-      pools: { 'willpower': 3, 'body': 4, 'body-impact': 6, 'body-ballistic': 10 },
+  it('soaks with willpower alone', () => {
+    expect(soakPool(makeActor({ attrs: { WILLPOWER: 3 } }), 'willpower')).toEqual({
+      total: 3,
+      parts: [{ key: 'WILLPOWER', label: 'sr4.stats.WILLPOWER', value: 3 }],
     });
   });
 
-  it('treats missing armor as 0', () => {
-    const { ballistic, impact } = soakPools(makeActor({ attrs: { BODY: 4 } }));
-    expect([ballistic, impact]).toEqual([0, 0]);
+  it.each([
+    ['body', undefined],
+    ['body-impact', { armor: 'impact' }],
+    ['body-ballistic', { armor: 'ballistic' }],
+  ])('asks the system for the %s soak pool', (mode, options) => {
+    const actor = makeActor({ attrs: { BODY: 4 } });
+    soakPool(actor, mode);
+    expect(api.current.rolls.pools.soak).toHaveBeenCalledWith(actor, ...(options ? [options] : []));
+  });
+
+  it('has no pool for an unknown soak mode', () => {
+    expect(soakPool(makeActor(), 'bogus')).toBeNull();
   });
 
   it('sums both attributes of a test', () => {
@@ -35,10 +48,30 @@ describe('dice pools', () => {
     expect(attributeTestPool(actor, { attr1: 'LOGIC', attr2: 'WILLPOWER' })).toEqual({ v1: 4, v2: 3, total: 7 });
   });
 
-  it('adds Pilot and autosoft rating, defaulting both to 0', () => {
-    expect(autosoftPool(makeActor({ system: { pilot: 3 } }), { system: { rating: 2 } }))
-      .toEqual({ pilot: 3, rating: 2, total: 5 });
-    expect(autosoftPool(makeActor(), { system: {} })).toEqual({ pilot: 0, rating: 0, total: 0 });
+  it('reads 0 for an attribute key outside the vocabulary', () => {
+    const actor = makeActor({ attrs: { '': 9, CURRENTEDGE: 3 } });
+    expect(attributeValue(actor, '')).toBe(0);
+    expect(attributeValue(actor, 'CURRENTEDGE')).toBe(0);
+    expect(api.current.actors.attribute).not.toHaveBeenCalled();
+  });
+
+  it('breaks a pool down into its parts', () => {
+    const pool = { total: 7, parts: [{ key: 'pilot', label: 'sr4.vehicle.pilot', value: 4 }, { key: 'autosoft', label: 'Clearsight', value: 3 }] };
+    expect(poolBreakdown(pool)).toBe('sr4.vehicle.pilot 4 + Clearsight 3 = 7');
+  });
+
+  it.each(['autosoft', 'command'])('shows the %s name as it is', (key) => {
+    game.i18n.localize = vi.fn(k => `localized:${k}`);
+    try {
+      const pool = { total: 5, parts: [{ key: 'BODY', label: 'sr4.stats.BODY', value: 2 }, { key, label: 'sr4.looks.like.a.key', value: 3 }] };
+      expect(poolBreakdown(pool)).toBe('localized:sr4.stats.BODY 2 + sr4.looks.like.a.key 3 = 5');
+    } finally {
+      game.i18n.localize = (k) => k;
+    }
+  });
+
+  it('names a single-part pool by its dice', () => {
+    expect(poolBreakdown({ total: 4, parts: [{ key: 'BODY', label: 'sr4.stats.BODY', value: 4 }] })).toBe('4 sr4.skills.dice');
   });
 });
 
@@ -50,30 +83,34 @@ describe('findActiveCombatant', () => {
   }
 
   it('returns nothing outside of combat', () => {
-    expect(findActiveCombatant(makeActor(), null)).toBeUndefined();
+    expect(findActiveCombatant(makeActor())).toBeUndefined();
   });
 
-  it('matches by token first', () => withCombat([{ tokenId: 't1', actor: { id: 'other' } }], () => {
-    expect(findActiveCombatant(makeActor(), { id: 't1' })).toEqual({ tokenId: 't1', actor: { id: 'other' } });
+  it('finds the combatant by actor uuid', () => withCombat([
+    { tokenId: 't0', actor: { id: 'other', uuid: 'Actor.other' } },
+    { tokenId: 't9', actor: { id: 'a1', uuid: 'Actor.a1' } },
+  ], () => {
+    expect(findActiveCombatant(makeActor())?.tokenId).toBe('t9');
   }));
 
-  it('falls back to the actor id without a token', () => withCombat([{ tokenId: 't9', actor: { id: 'a1' } }], () => {
-    expect(findActiveCombatant(makeActor(), null)?.tokenId).toBe('t9');
+  it('takes the first combatant of a linked actor, like the system', () => withCombat([
+    { tokenId: 'tA', actor: { id: 'a1', uuid: 'Actor.a1' } },
+    { tokenId: 'tB', actor: { id: 'a1', uuid: 'Actor.a1' } },
+  ], () => {
+    expect(findActiveCombatant(makeActor())?.tokenId).toBe('tA');
+  }));
+
+  it('keeps unlinked tokens of one actor apart', () => withCombat([
+    { tokenId: 'tA', actor: { id: 'a1', uuid: 'Scene.s.Token.tA.Actor.a1' } },
+    { tokenId: 'tB', actor: { id: 'a1', uuid: 'Scene.s.Token.tB.Actor.a1' } },
+  ], () => {
+    const gangerB = { id: 'a1', uuid: 'Scene.s.Token.tB.Actor.a1' };
+    expect(findActiveCombatant(gangerB)?.tokenId).toBe('tB');
   }));
 });
 
 describe('actionCategories', () => {
-  it('prefers the system enum', () => {
+  it('comes from the system', () => {
     expect(actionCategories()).toEqual(['MATRIX', 'RIGGING']);
-  });
-
-  it('falls back to the static list when the system enum is missing', () => {
-    const enumValue = game.sr4.ActionCategory;
-    delete game.sr4.ActionCategory;
-    try {
-      expect(actionCategories()).toEqual(['MATRIX', 'RIGGING']);
-    } finally {
-      game.sr4.ActionCategory = enumValue;
-    }
   });
 });

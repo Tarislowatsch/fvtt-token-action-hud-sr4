@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { useFakeSystemApi } from './helpers/fake-system-api.mjs';
+import { hudApiStubs } from './helpers/hud-api.mjs';
 import { registerLinkRefresh } from '../src/link-refresh.js';
+
+const api = useFakeSystemApi(() => hudApiStubs());
 
 let handlers;
 
@@ -10,33 +14,19 @@ beforeEach(() => {
 });
 
 describe('registerLinkRefresh', () => {
-  it.each([
-    ['spirit', { ownerUuid: '' }],
-    ['sprite', { bound: true }],
-    ['vehicle', { riggerUuid: '' }],
-  ])('refreshes the HUD when the link of a %s changes', (type, system) => {
-    handlers.get('updateActor')({ type }, { system });
+  it('refreshes the HUD when the system reports a link change', () => {
+    api.current.linkedActors.isLinkChange.mockReturnValueOnce(true);
+    const actor = { type: 'spirit' };
+    const changes = { system: { services: 2 } };
 
+    handlers.get('updateActor')(actor, changes);
+
+    expect(api.current.linkedActors.isLinkChange).toHaveBeenCalledWith(actor, changes);
     expect(game.tokenActionHud.update).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    ['spirit', { services: 2 }],
-    ['sprite', { tasks: 1 }],
-  ])('refreshes the HUD when the owed services/tasks of a %s change', (type, system) => {
-    handlers.get('updateActor')({ type }, { system });
-
-    expect(game.tokenActionHud.update).toHaveBeenCalledOnce();
-  });
-
-  it('ignores updates to fields the HUD does not show', () => {
+  it('ignores other updates', () => {
     handlers.get('updateActor')({ type: 'spirit' }, { system: { force: 5 } });
-
-    expect(game.tokenActionHud.update).not.toHaveBeenCalled();
-  });
-
-  it('ignores actor types that cannot be linked', () => {
-    handlers.get('updateActor')({ type: 'character' }, { system: { ownerUuid: '' } });
 
     expect(game.tokenActionHud.update).not.toHaveBeenCalled();
   });
@@ -53,14 +43,9 @@ describe('registerLinkRefresh', () => {
     expect(game.tokenActionHud.update).not.toHaveBeenCalled();
   });
 
-  it('does nothing when the system linked actors API is unavailable', () => {
-    const linkedActors = game.sr4.linkedActors;
-    delete game.sr4.linkedActors;
-    try {
-      handlers.get('updateActor')({ type: 'spirit' }, { system: { ownerUuid: '' } });
-      expect(game.tokenActionHud.update).not.toHaveBeenCalled();
-    } finally {
-      game.sr4.linkedActors = linkedActors;
-    }
+  it('ignores a created character', () => {
+    handlers.get('createActor')({ type: 'character', system: {} });
+
+    expect(game.tokenActionHud.update).not.toHaveBeenCalled();
   });
 });

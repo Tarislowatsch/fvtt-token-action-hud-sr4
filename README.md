@@ -26,7 +26,7 @@ The HUD is organised into tabs, each of which can be reordered or hidden through
 | Dependency | Minimum version |
 |---|---|
 | Foundry VTT | 14 |
-| Shadowrun 4e system (`shadowrun4e`) | 1.30.0 |
+| Shadowrun 4e system (`shadowrun4e`) | 1.31.0 |
 | Token Action HUD Core | 2.0.0 |
 
 ---
@@ -75,11 +75,20 @@ npm test
 # Run the tests with a coverage report (text + coverage/index.html)
 npm run test:coverage
 
+# Run the mutation tests (report in reports/mutation/index.html)
+npm run test:mutation
+
 # Regenerate the Requirements table from module.json
 npm run sync-readme
 ```
 
 The entry point is `src/system-manager.js`. The module registers itself via the `tokenActionHudCoreApiReady` hook and exposes `SR4SystemManager` through the module API. The HUD layout is declared once in `registerDefaults()`; the flat group registry required by the HUD core is derived from it. Dice pools are computed in `src/utils.js` and shared by the action handler (button labels) and the roll handler (the actual roll), so both always agree.
+
+The module reads and changes actors only through the versioned system API `game.system.api` (see [docs/api.md](https://github.com/Tarislowatsch/Shadowrun4-FoundryVTT/blob/main/docs/api.md) of the system), never through `actor.system`, `item.system` or `game.sr4`; `test/system-access.test.mjs` enforces this. `src/system-api-check.js` checks the API version at startup and keeps the HUD off if it does not fit.
+
+`test/helpers/system-api-mock.js` is a copy of [`docs/system-api-mock.js`](https://github.com/Tarislowatsch/Shadowrun4-FoundryVTT/blob/main/docs/system-api-mock.js) from the system. Tests stub the API through it (`test/helpers/hud-api.mjs`), so they fail when a stub does not match the API. Replace the copy when the system API changes.
+
+Pull requests run the tests with coverage; changed lines in `src` need 90 % line and 80 % branch coverage (`npm run coverage:gate`).
 
 The Requirements table above is generated from `module.json` — edit the versions there, not in this file. CI keeps the two in sync automatically.
 
