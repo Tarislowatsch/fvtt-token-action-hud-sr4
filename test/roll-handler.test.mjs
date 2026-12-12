@@ -671,6 +671,7 @@ describe('monitor-deal', () => {
 
   function makeMonitorActor() {
     const actor = makeActor();
+    actor.type = 'character';
     actor.system.conditionMonitor = { physical: { value: 2, max: 10 } };
     return actor;
   }
@@ -713,6 +714,32 @@ describe('monitor-deal', () => {
   it('opens no dialog for a track the actor does not have', async () => {
     await openDialog(makeMonitorActor(), 'stun');
     expect(dialogWait()).not.toHaveBeenCalled();
+  });
+
+  it('rests from the dialog when rest can heal the track', async () => {
+    const actor = makeMonitorActor();
+    const config = await openDialog(actor);
+    await config.buttons.find(b => b.action === 'rest').callback();
+    expect(api.current.healing.rest).toHaveBeenCalledWith(actor, 'physical');
+  });
+
+  it.each([
+    ['a track rest cannot heal now', 'character', { physical: { value: 2, max: 10 }, stun: { value: 1, max: 9 } }],
+    ['an actor that cannot heal by resting', 'spirit', { physical: { value: 2, max: 10 } }],
+  ])('offers no rest button for %s', async (_label, type, conditionMonitor) => {
+    const actor = makeActor();
+    actor.type = type;
+    actor.system.conditionMonitor = conditionMonitor;
+    const config = await openDialog(actor);
+    expect(config.buttons.map(b => b.action)).toEqual(['deal', 'reset']);
+  });
+});
+
+describe('monitor-rest', () => {
+  it('rests off damage on the track', async () => {
+    const actor = makeActor();
+    await makeHandler(actor).handleActionClick({}, 'monitor-rest|stun');
+    expect(api.current.healing.rest).toHaveBeenCalledWith(actor, 'stun');
   });
 });
 

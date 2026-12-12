@@ -32,7 +32,10 @@
         "matrix": "Matrix-Zustandsmonitor",
         "reset": "Zurücksetzen",
         "deal": "Schaden austeilen",
-        "dealAmount": "Schadensmenge"
+        "dealAmount": "Schadensmenge",
+        "rest": "Rasten",
+        "restStun": "Rasten (Geistig)",
+        "restPhysical": "Rasten (Körperlich)"
       },
       "freeRoll": "Manuelles Würfeln",
       "freeRollTooltip": "Manuelles Würfeln",

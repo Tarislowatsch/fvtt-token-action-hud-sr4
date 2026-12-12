@@ -40,6 +40,14 @@ function status(actor) {
   };
 }
 
+function canRest(actor, track) {
+  const cm = actor.system?.conditionMonitor ?? {};
+  const monitor = cm[track];
+  if (!monitor || monitor.value <= 0) return false;
+  if (track !== 'physical') return true;
+  return !(cm.stun?.value > 0) && monitor.value <= monitor.max;
+}
+
 function vehicle(actor) {
   if (actor.type !== 'vehicle') return null;
   const s = actor.system ?? {};
@@ -166,6 +174,10 @@ export function hudApiStubs(overrides = {}) {
       templates: vi.fn(() => []),
       toggle: vi.fn(async () => {}),
       applyTemplate: vi.fn(async () => {}),
+    },
+    healing: {
+      canRest: vi.fn(canRest),
+      rest: vi.fn(async () => null),
     },
     actors: {
       status: vi.fn(status), vehicle: vi.fn(vehicle),

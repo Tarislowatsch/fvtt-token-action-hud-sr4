@@ -86,3 +86,11 @@ export function findActiveCombatant(actor) {
 
 /** Action-item categories that roll as matrix actions. */
 export const actionCategories = () => api().rolls.ACTION_CATEGORIES;
+
+const HEALING_ACTOR_TYPES = new Set(['character', 'npc']);
+
+/** Whether resting can heal the track of the actor now. */
+export const canRestOn = (actor, track) =>
+  HEALING_ACTOR_TYPES.has(actor.type) &&
+  api().healing.TRACKS.includes(track) &&
+  api().healing.canRest(actor, track);

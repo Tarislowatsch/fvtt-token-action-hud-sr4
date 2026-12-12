@@ -9,6 +9,7 @@ import {
   poolBreakdown,
   findActiveCombatant,
   actionCategories,
+  canRestOn,
 } from '../src/utils.js';
 
 const api = useFakeSystemApi(() => hudApiStubs());
@@ -112,5 +113,30 @@ describe('findActiveCombatant', () => {
 describe('actionCategories', () => {
   it('comes from the system', () => {
     expect(actionCategories()).toEqual(['MATRIX', 'RIGGING']);
+  });
+});
+
+describe('canRestOn', () => {
+  const damaged = type => ({
+    type,
+    system: { conditionMonitor: { physical: { value: 2, max: 10 }, stun: { value: 0, max: 9 } } },
+  });
+
+  it.each([['character'], ['npc']])('asks the system for a %s', (type) => {
+    const actor = damaged(type);
+    expect(canRestOn(actor, 'physical')).toBe(true);
+    expect(api.current.healing.canRest).toHaveBeenCalledWith(actor, 'physical');
+  });
+
+  it('is false where rest cannot heal the track', () => {
+    expect(canRestOn(damaged('character'), 'stun')).toBe(false);
+  });
+
+  it.each([
+    ['an actor that cannot heal by resting', 'spirit', 'physical'],
+    ['a track rest does not heal', 'character', 'matrix'],
+  ])('is false for %s without asking the system', (_label, type, track) => {
+    expect(canRestOn(damaged(type), track)).toBe(false);
+    expect(api.current.healing.canRest).not.toHaveBeenCalled();
   });
 });

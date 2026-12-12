@@ -32,7 +32,10 @@
         "matrix": "Matrix Monitor",
         "reset": "Reset",
         "deal": "Deal Damage",
-        "dealAmount": "Damage amount"
+        "dealAmount": "Damage amount",
+        "rest": "Rest",
+        "restStun": "Rest (Stun)",
+        "restPhysical": "Rest (Physical)"
       },
       "freeRoll": "Free Roll",
       "freeRollTooltip": "Manually enter dice pool",

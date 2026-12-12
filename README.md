@@ -14,7 +14,7 @@ The HUD is organised into tabs, each of which can be reordered or hidden through
 - **Weapons** – Ranged and Melee weapons with damage and AP in tooltips; resolves the correct attack skill automatically. Ctrl+Click toggles equip, Shift+Click reloads
 - **Magic** – spells grouped by category (Combat, Detection, Health, Illusion, Geomancy, Manipulation) with type, range, duration, drain value, element, and area info, plus Spell Actions, Spell Effects, Summoning (summon spirit or watcher, banish, bind), and the character's Spirits with their bound status and services owed (click to bind or rebind, Ctrl+Click to remove from the character)
 - **Matrix** – Cybercombat (Matrix Attack, Jack Out), programs with their actions and effects, Matrix Actions, and Resonance actions (compile, register, and decompile sprites, thread complex forms), and the character's Sprites with their registered status and tasks owed (click to register or re-register, Ctrl+Click to remove from the character)
-- **Condition Monitor** – inline Physical / Stun track display with a dialog to deal or reset damage
+- **Condition Monitor** – inline Physical / Stun track display with a dialog to deal or reset damage, and rest buttons that roll natural healing whenever resting can heal a track
 - **Actions** – custom Action items with their dice pool pre-calculated from `rating1 + rating2`, additionally grouped into Matrix and Rigging categories
 - **Powers** and **Implants** – each with their own list, actions, and effects
 - **Effects** – Quick Effect templates to apply, and Active Effects with remaining duration; click to toggle, Ctrl+Click to remove
@@ -26,7 +26,7 @@ The HUD is organised into tabs, each of which can be reordered or hidden through
 | Dependency | Minimum version |
 |---|---|
 | Foundry VTT | 14 |
-| Shadowrun 4e system (`shadowrun4e`) | 1.31.0 |
+| Shadowrun 4e system (`shadowrun4e`) | 1.32.0 |
 | Token Action HUD Core | 2.0.0 |
 
 ---

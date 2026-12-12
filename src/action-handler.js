@@ -13,6 +13,7 @@ import {
   poolBreakdown,
   findActiveCombatant,
   actionCategories,
+  canRestOn,
 } from './utils.js';
 import {
   ACTIVE_SKILL_CATEGORIES,
@@ -691,6 +692,16 @@ export function createActionHandler(coreModule) {
           encodedValue: `monitor-deal|${track}`,
         }));
 
+      const restActions = api().healing.TRACKS
+        .filter(track => canRestOn(actor, track))
+        .map(track => ({
+          id:           `rest-${track}`,
+          name:         loc(track === 'stun' ? 'sr4.hud.monitor.restStun' : 'sr4.hud.monitor.restPhysical'),
+          img:          'icons/svg/sleep.svg',
+          encodedValue: `monitor-rest|${track}`,
+        }));
+
+      actions.push(...restActions);
       if (actions.length) this.#addToGroup(actions, 'monitor', 'monitor-list');
     }
 

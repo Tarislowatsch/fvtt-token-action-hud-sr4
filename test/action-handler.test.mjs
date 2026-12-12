@@ -1070,7 +1070,7 @@ describe('monitor', () => {
     actor.system.conditionMonitor = { physical: { value: 1, max: 10 }, stun: { value: 4, max: 9 } };
     const handler = await build(actor);
 
-    const actions = actionsFor(handler, 'monitor-list');
+    const actions = actionsFor(handler, 'monitor-list').filter(a => a.encodedValue.startsWith('monitor-deal'));
     expect(actions.map(a => [a.id, a.name, a.encodedValue])).toEqual([
       ['physical', 'sr4.hud.monitor.physical: 1/10', 'monitor-deal|physical'],
       ['stun',     'sr4.hud.monitor.stun: 4/9',      'monitor-deal|stun'],
@@ -1083,6 +1083,35 @@ describe('monitor', () => {
     const handler = await build(actor);
 
     expect(actionsFor(handler, 'monitor-list').map(a => a.id)).toEqual(['physical']);
+  });
+
+  it('offers resting for every track rest can heal now', async () => {
+    const actor = makeActor();
+    actor.system.conditionMonitor = { physical: { value: 1, max: 10 }, stun: { value: 4, max: 9 } };
+    const handler = await build(actor);
+
+    const rest = actionsFor(handler, 'monitor-list').filter(a => a.id.startsWith('rest-'));
+    expect(rest.map(a => [a.id, a.name, a.encodedValue])).toEqual([
+      ['rest-stun', 'sr4.hud.monitor.restStun', 'monitor-rest|stun'],
+    ]);
+    expect(api.current.healing.canRest).toHaveBeenCalledWith(actor, 'physical');
+  });
+
+  it('offers resting off physical damage once stun damage is healed', async () => {
+    const actor = makeActor({ type: 'npc' });
+    actor.system.conditionMonitor = { physical: { value: 3, max: 10 }, stun: { value: 0, max: 9 } };
+    const handler = await build(actor);
+
+    expect(actionsFor(handler, 'monitor-list').map(a => a.id)).toEqual(['physical', 'stun', 'rest-physical']);
+  });
+
+  it('offers no resting to actors that cannot heal by resting', async () => {
+    const actor = makeActor({ type: 'spirit' });
+    actor.system.conditionMonitor = { physical: { value: 3, max: 10 }, stun: { value: 2, max: 9 } };
+    const handler = await build(actor);
+
+    expect(actionsFor(handler, 'monitor-list').map(a => a.id)).toEqual(['physical', 'stun']);
+    expect(api.current.healing.canRest).not.toHaveBeenCalled();
   });
 });
 

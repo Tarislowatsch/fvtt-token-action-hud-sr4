@@ -11,6 +11,7 @@ import {
   soakPool,
   attributeTestPool,
   actionCategories,
+  canRestOn,
 } from './utils.js';
 import { ATTRIBUTE_TESTS, SOAK_MODES } from './constants.js';
 
@@ -38,6 +39,7 @@ export function createRollHandler(coreModule) {
         case 'skill':            return this.#rollSkill(actor, id);
         case 'weapon':           return this.#rollWeapon(actor, id);
         case 'monitor-deal':     return this.#dealDamage(actor, id);
+        case 'monitor-rest':     return sys.healing.rest(actor, id);
         case 'action':           return this.#rollAction(actor, id);
         case 'spell':            return this.#castSpell(actor, id);
         case 'edge':             return this.#adjustEdge(actor, id);
@@ -187,6 +189,11 @@ export function createRollHandler(coreModule) {
             action: 'reset',
             callback: async () => api().actors.resetMonitor(actor, track),
           },
+          ...(canRestOn(actor, track) ? [{
+            label: loc('sr4.hud.monitor.rest'),
+            action: 'rest',
+            callback: async () => api().healing.rest(actor, track),
+          }] : []),
         ],
       });
     }
